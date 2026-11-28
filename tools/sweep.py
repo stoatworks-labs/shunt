@@ -77,6 +77,12 @@ BASE = ["Count=0.45", "Size=0.5", "Gap=0.2", "Travel=0.8", "Dwell=0.5"]
 # source, and Mix fades against the clip in one and to transparent in the other.
 BOTH = {"Mix", "Mask Mode"}
 
+# Controls only the effect has under this name, so the effect is the only place
+# they can be swept. Opacity is "Shape Opacity" on the effect: Arena
+# puts its own Opacity (the effect's dry/wet) above every effect and keys
+# controls by name, so a plugin control called Opacity was hidden behind it.
+EFFECT_NAMED = {"Shape Opacity"}
+
 # Parameters the effect ignores, so they are only ever swept against the source.
 SOURCE_ONLY = {
     "Background",
@@ -282,8 +288,9 @@ def main():
         for effect in (False, True):
             for name, kind in parameters(shtest, effect):
                 # The effect shares every control with the source, so it is
-                # swept only for the ones that mean something different there.
-                if effect and name not in BOTH:
+                # swept only for the ones that mean something different there,
+                # or that only it has under that name.
+                if effect and name not in BOTH and name not in EFFECT_NAMED:
                     continue
                 if effect and name in SOURCE_ONLY:
                     continue

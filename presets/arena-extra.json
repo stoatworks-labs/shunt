@@ -1,0 +1,16 @@
+{
+  "both": [
+    {"name": "Rain", "params": {
+      "Shape": "Bar", "Size": 0.3, "Stretch": 0.7, "Softness": 0.1, "From": "Top", "Count": 0.25,
+      "Travel": 1.0, "Gap": 0.35, "Dwell": 0.1, "Speed": 0.62, "Colour Mode": "Solid",
+      "Colour": 0.55, "Colour_Green": 0.75, "Colour_Blue": 1.0, "Lanes": "Random"}},
+    {"name": "Shadowed Tiles", "params": {
+      "Shape": "Square", "Size": 0.6, "Roundness": 0.3, "From": "Left", "Count": 0.29, "Gap": 0.14,
+      "Dwell": 0.6, "Colour Mode": "Hue Spread", "Hue Spread": 0.5, "Shade": 0.5, "Shadow": 0.8,
+      "Shadow Distance": 0.25, "Shadow Blur": 0.4,
+      "Background": 0.18, "Background_Green": 0.18, "Background_Blue": 0.18}},
+    {"name": "Staircase", "params": {
+      "Shape": "Square", "Size": 0.5, "From": "Left", "Count": 0.29, "Gap": 0.3, "Dwell": 0.5,
+      "Colour Mode": "Hue Cycle", "Lanes": "Step", "Lane Step": 0.62}}
+  ]
+}

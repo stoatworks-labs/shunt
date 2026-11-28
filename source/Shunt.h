@@ -102,6 +102,13 @@ public:
 	/// How many cells the loaded image has; 0 when none is loaded.
 	int ImageCellsForTest() const { return imageTexture != 0 ? static_cast< int >( imageCells.size() ) : 0; }
 
+	/// Resolve to straight alpha even when the picture is opaque. See
+	/// `alwaysResolve`.
+	void SetAlwaysResolveForTest( bool on ) { alwaysResolve = on; }
+
+	/// True when the last Render went through the resolve pass.
+	bool ResolvedLastFrameForTest() const { return resolvedLastFrame; }
+
 private:
 	/// The ParamId each presets::Param drives, in presets::Param order. The
 	/// preset table stays host-agnostic; this is the FFGL binding of it.
@@ -186,13 +193,33 @@ private:
 	GLuint placeholderTexture = 0;  ///< one white texel, for while there is no image
 	std::vector< ImageCell > imageCells;
 
-	/// Phase, in cycles, for the current parameters and host state.
-	float CurrentPhase() const;
+	/// Phase, in cycles, for the current parameters and host state. A double:
+	/// it is Resolume's clock times the speed, and that clock is tens of
+	/// thousands of seconds (see QueueParams::phase).
+	double CurrentPhase() const;
 
 	const bool overInput;
 
 	ffglex::FFGLShader backgroundShader;
 	ffglex::FFGLShader shapeShader;
+
+	/// The source only: when its background is see-through the passes draw
+	/// into `resolveTexture`, premultiplied, and `resolveShader` writes it to
+	/// the host as straight alpha, which is how Resolume reads a source. Made
+	/// on first need and remade only on a size change. See Shaders.cpp.
+	ffglex::FFGLShader resolveShader;
+	GLuint resolveFbo     = 0;
+	GLuint resolveTexture = 0;
+	int resolveWidth      = 0;
+	int resolveHeight     = 0;
+	bool EnsureResolveTarget( int width, int height );
+	void FreeResolveTarget();
+
+	/// Test hook: resolve even an opaque picture, so `--alpha` can show the
+	/// resolve pass leaves an opaque frame byte for byte as the direct path
+	/// draws it.
+	bool alwaysResolve     = false;
+	bool resolvedLastFrame = false;
 
 	/// A core profile refuses to draw with no vertex array bound, even when the
 	/// vertex shader sources nothing and builds its quad from `gl_VertexID`.
@@ -258,7 +285,7 @@ public:
 	/// thing being tested is that a speed change does NOT move the picture, and
 	/// reading the phase either side of one says so directly, where a
 	/// rendered-frame comparison would only say the two frames match.
-	float CurrentPhaseForTest() const;
+	double CurrentPhaseForTest() const;
 
 private:
 

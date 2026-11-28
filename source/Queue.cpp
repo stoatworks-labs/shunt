@@ -170,8 +170,7 @@ long long SetOf( const QueueParams& p, int slot )
 	// The same expression SlotAge takes the fraction of, so a shape's set turns
 	// over at exactly the instant its age wraps back to zero -- the instant it
 	// is released again from off-stage, where nobody can see it change lanes.
-	const double released = static_cast< double >( p.phase )
-	                        - static_cast< double >( slot ) / static_cast< double >( count );
+	const double released = p.phase - static_cast< double >( slot ) / static_cast< double >( count );
 	return static_cast< long long >( std::floor( released ) );
 }
 
@@ -258,7 +257,11 @@ float SlotAge( const QueueParams& p, int slot )
 
 	// Slot 0 leads. Slot k was released k/count of a cycle later, so it is that
 	// much less far through its own run.
-	return Fract( p.phase - static_cast< float >( slot ) / static_cast< float >( count ) );
+	//
+	// Wrapped in double and only then made a float: the phase is Resolume's
+	// clock times the speed, tens of thousands of cycles, and a float there
+	// cannot hold the part of the cycle that shows. See QueueParams::phase.
+	return static_cast< float >( FractD( p.phase - static_cast< double >( slot ) / static_cast< double >( count ) ) );
 }
 
 Wagon SolveSlot( const QueueParams& p, int slot )
@@ -355,7 +358,7 @@ Wagon SolveSlot( const QueueParams& p, int slot )
 		float hue         = h + p.hueSpread * along;
 
 		if( p.colourMode == ColourMode::HueCycle )
-			hue += p.phase;
+			hue += static_cast< float >( FractD( p.phase ) );
 
 		HsvToRgb( hue, s, val, r, g, b );
 		break;

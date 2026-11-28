@@ -1,5 +1,7 @@
 #include "Shunt.h"
 
+#include "ArenaPresets.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -95,6 +97,121 @@ void ApplyBlend( Blend blend, float fade )
 	}
 }
 
+/**
+    The host's GL state, saved on the way into a frame and put back on the way
+    out.
+
+    Up to 0.2.0 Render ended by setting everything it had touched to a fixed
+    value -- program 0, vertex array 0, texture 0 on units 0 and 1, blending
+    off with ONE / ONE_MINUS_SRC_ALPHA, blend colour 0 -- which is the same
+    mistake as every `ffglex::Scoped*` helper: it resets rather than restores.
+    Whatever the host had bound, or had blending set to, was gone after every
+    frame, and the blend function it handed back was not even GL's default
+    (ONE / ZERO). The symptom of that is somebody else's layer looking wrong,
+    with nothing pointing here.
+
+    While the plugin draws, depth test, scissor and face culling are off: the
+    shape quads come out clockwise after the y flip from frame space, so a host
+    that left culling on would have lost every shape.
+*/
+class HostGLState
+{
+public:
+	HostGLState()
+	{
+		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &vertexArray );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer );
+		glGetIntegerv( GL_VIEWPORT, viewport );
+
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &activeTexture );
+		for( int unit = 0; unit < 2; ++unit )
+		{
+			glActiveTexture( GL_TEXTURE0 + static_cast< GLenum >( unit ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &texture[ unit ] );
+		}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+
+		blend   = glIsEnabled( GL_BLEND );
+		depth   = glIsEnabled( GL_DEPTH_TEST );
+		scissor = glIsEnabled( GL_SCISSOR_TEST );
+		cull    = glIsEnabled( GL_CULL_FACE );
+		glGetIntegerv( GL_BLEND_SRC_RGB, &blendSrcRGB );
+		glGetIntegerv( GL_BLEND_DST_RGB, &blendDstRGB );
+		glGetIntegerv( GL_BLEND_SRC_ALPHA, &blendSrcAlpha );
+		glGetIntegerv( GL_BLEND_DST_ALPHA, &blendDstAlpha );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &blendEquationRGB );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &blendEquationAlpha );
+		glGetFloatv( GL_BLEND_COLOR, blendColour );
+
+		glDisable( GL_DEPTH_TEST );
+		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_CULL_FACE );
+	}
+
+	~HostGLState()
+	{
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( drawFramebuffer ) );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( readFramebuffer ) );
+		glViewport( viewport[ 0 ], viewport[ 1 ], viewport[ 2 ], viewport[ 3 ] );
+
+		for( int unit = 1; unit >= 0; --unit )
+		{
+			glActiveTexture( GL_TEXTURE0 + static_cast< GLenum >( unit ) );
+			glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( texture[ unit ] ) );
+		}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+
+		glBlendFuncSeparate( static_cast< GLenum >( blendSrcRGB ), static_cast< GLenum >( blendDstRGB ),
+		                     static_cast< GLenum >( blendSrcAlpha ), static_cast< GLenum >( blendDstAlpha ) );
+		glBlendEquationSeparate( static_cast< GLenum >( blendEquationRGB ), static_cast< GLenum >( blendEquationAlpha ) );
+		glBlendColor( blendColour[ 0 ], blendColour[ 1 ], blendColour[ 2 ], blendColour[ 3 ] );
+		Set( GL_BLEND, blend );
+		Set( GL_DEPTH_TEST, depth );
+		Set( GL_SCISSOR_TEST, scissor );
+		Set( GL_CULL_FACE, cull );
+
+		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
+		glUseProgram( static_cast< GLuint >( program ) );
+	}
+
+	HostGLState( const HostGLState& )            = delete;
+	HostGLState& operator=( const HostGLState& ) = delete;
+
+	/// Where the host wants the frame: the resolve pass draws back into it.
+	GLuint DrawFramebuffer() const { return static_cast< GLuint >( drawFramebuffer ); }
+	const GLint* Viewport() const { return viewport; }
+
+private:
+	static void Set( GLenum capability, GLboolean on )
+	{
+		if( on )
+			glEnable( capability );
+		else
+			glDisable( capability );
+	}
+
+	GLint program            = 0;
+	GLint vertexArray        = 0;
+	GLint drawFramebuffer    = 0;
+	GLint readFramebuffer    = 0;
+	GLint viewport[ 4 ]      = { 0, 0, 0, 0 };
+	GLint activeTexture      = GL_TEXTURE0;
+	GLint texture[ 2 ]       = { 0, 0 };
+	GLboolean blend          = GL_FALSE;
+	GLboolean depth          = GL_FALSE;
+	GLboolean scissor        = GL_FALSE;
+	GLboolean cull           = GL_FALSE;
+	GLint blendSrcRGB        = GL_ONE;
+	GLint blendDstRGB        = GL_ZERO;
+	GLint blendSrcAlpha      = GL_ONE;
+	GLint blendDstAlpha      = GL_ZERO;
+	GLint blendEquationRGB   = GL_FUNC_ADD;
+	GLint blendEquationAlpha = GL_FUNC_ADD;
+	GLfloat blendColour[ 4 ] = { 0.0f, 0.0f, 0.0f, 0.0f };
+};
+
 /// Frames that must agree before the host's clock unit is settled.
 constexpr int kClockVotes = 4;
 
@@ -114,6 +231,18 @@ double wallSeconds()
 static_assert( PT_COUNT - PT_ABOUT_TEXT == stoatworks::about::kParamCount,
                "the About run no longer matches StoatworksAbout.h -- "
                "add or remove a PT_ABOUT_BUTTON_n to match" );
+
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	shunt::diag::init();
+	shunt::diag::info( message );
+}
+} // namespace
 
 ShuntPlugin::ShuntPlugin( bool overInput ) :
 	overInput( overInput )
@@ -238,7 +367,15 @@ ShuntPlugin::ShuntPlugin( bool overInput ) :
 	SetParamInfof( PT_SHAPE_G, "Colour_Green", FF_TYPE_GREEN );
 	SetParamInfof( PT_SHAPE_B, "Colour_Blue", FF_TYPE_BLUE );
 	SetParamInfof( PT_HUE_SPREAD, "Hue Spread", FF_TYPE_STANDARD );
-	SetParamInfof( PT_OPACITY, "Opacity", FF_TYPE_STANDARD );
+
+	// "Shape Opacity" on the effect. Arena puts an Opacity of its own -- the
+	// effect's dry/wet mix -- above every effect, and it keys controls by
+	// NAME: a plugin control called Opacity is the same control to Arena, so
+	// up to 0.2.0 SW Shunt Mask showed one Opacity (Arena's) and the shapes'
+	// own was out of reach. The source has no such control and keeps the name.
+	// Same id either way, so a preset or a harness that sets PT_OPACITY is
+	// unaffected.
+	SetParamInfof( PT_OPACITY, overInput ? "Shape Opacity" : "Opacity", FF_TYPE_STANDARD );
 
 	SetParamInfof( PT_BACK_R, "Background", FF_TYPE_RED );
 	SetParamInfof( PT_BACK_G, "Background_Green", FF_TYPE_GREEN );
@@ -359,6 +496,10 @@ ShuntPlugin::ShuntPlugin( bool overInput ) :
 	}
 	for( unsigned int id = PT_ABOUT_TEXT; id < PT_COUNT; ++id )
 		SetParamGroup( id, "About" );
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
@@ -391,7 +532,62 @@ bool ShuntPlugin::BuildShaders()
 	if( shapeShader.FindUniform( "Xform" ) < 0 || shapeShader.FindUniform( "Tint" ) < 0 )
 		diag::error( "shape uniform arrays did not resolve -- no shapes will be drawn" );
 
+	// The source's straight-alpha pass. A failure here is logged and drawn
+	// round -- premultiplied, so dim where it is see-through, but a picture
+	// rather than none.
+	if( !overInput && !resolveShader.Compile( kBackgroundVertexShader, kResolveFragmentShader ) )
+		diag::error( "resolve shader would not compile -- a see-through background will draw premultiplied" );
+
 	return true;
+}
+
+bool ShuntPlugin::EnsureResolveTarget( int width, int height )
+{
+	if( resolveFbo != 0 && width == resolveWidth && height == resolveHeight )
+		return true;
+
+	FreeResolveTarget();
+
+	// Called inside Render, under the HostGLState guard, which puts back the
+	// texture binding this disturbs.
+	glActiveTexture( GL_TEXTURE0 );
+	glGenTextures( 1, &resolveTexture );
+	glBindTexture( GL_TEXTURE_2D, resolveTexture );
+	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+	glBindTexture( GL_TEXTURE_2D, 0 );
+
+	glGenFramebuffers( 1, &resolveFbo );
+	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, resolveFbo );
+	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, resolveTexture, 0 );
+	const bool complete = glCheckFramebufferStatus( GL_DRAW_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+
+	if( !complete )
+	{
+		diag::error( "resolve buffer incomplete at " + std::to_string( width ) + "x" + std::to_string( height )
+		             + " -- a see-through background will draw premultiplied" );
+		FreeResolveTarget();
+		return false;
+	}
+
+	resolveWidth  = width;
+	resolveHeight = height;
+	return true;
+}
+
+void ShuntPlugin::FreeResolveTarget()
+{
+	if( resolveFbo != 0 )
+		glDeleteFramebuffers( 1, &resolveFbo );
+	if( resolveTexture != 0 )
+		glDeleteTextures( 1, &resolveTexture );
+	resolveFbo     = 0;
+	resolveTexture = 0;
+	resolveWidth   = 0;
+	resolveHeight  = 0;
 }
 
 FFResult ShuntPlugin::InitGL( const FFGLViewportStruct* vp )
@@ -439,6 +635,8 @@ FFResult ShuntPlugin::DeInitGL()
 {
 	backgroundShader.FreeGLResources();
 	shapeShader.FreeGLResources();
+	resolveShader.FreeGLResources();
+	FreeResolveTarget();
 
 	if( emptyVAO != 0 )
 	{
@@ -676,7 +874,7 @@ void ShuntPlugin::SetPhaseOverride( float phase )
 //---------------------------------------------------------------------------
 // Phase
 //---------------------------------------------------------------------------
-float ShuntPlugin::CurrentPhase() const
+double ShuntPlugin::CurrentPhase() const
 {
 	const Sync sync    = static_cast< Sync >( Option( params[ PT_SYNC ], static_cast< int >( Sync::Count ) ) );
 	const float speed  = SpeedFromParam( params[ PT_SPEED ] );
@@ -686,9 +884,14 @@ float ShuntPlugin::CurrentPhase() const
 	// live underneath it, which is what lets tools/sweep.py prove that slider
 	// is connected -- a pin that swallowed it too would make it look dead.
 	if( phasePinned )
-		return pinnedPhase + manual;
+		return static_cast< double >( pinnedPhase ) + manual;
 
-	float driven = 0.0f;
+	// In double throughout, and handed to the queue as a double. Resolume's
+	// clock is tens of thousands of seconds (88,113 s a minute after launch,
+	// Arena 7.29 on macOS), so the phase is tens of thousands of cycles, and a
+	// float there steps in a fifth of a percent of a cycle: the train judders.
+	// Up to 0.2.0 this was a float.
+	double driven = 0.0;
 
 	switch( sync )
 	{
@@ -696,7 +899,7 @@ float ShuntPlugin::CurrentPhase() const
 		// Not `hostSeconds * speed`: see UpdatePhaseAnchor. Until the operator
 		// has moved Speed this is exactly that product, because the anchor
 		// starts at clock zero with phase zero.
-		driven = static_cast< float >( phaseAnchor + ( hostSeconds - anchorClock ) * speed );
+		driven = phaseAnchor + ( hostSeconds - anchorClock ) * speed;
 		break;
 
 	case Sync::Beat:
@@ -719,14 +922,14 @@ float ShuntPlugin::CurrentPhase() const
 		// start at time zero. That is invisible: the train repeats, so an
 		// integer bar offset is not a thing anyone can see.
 		//-------------------------------------------------------------------
-		const float tempo      = bpm > 1.0f ? bpm : 120.0f;
-		const float barSeconds = 240.0f / tempo;   // four beats to the bar
-		const float estimate   = static_cast< float >( hostSeconds ) / barSeconds;
-		const float within     = Clamp01( barPhase );
+		const double tempo      = bpm > 1.0f ? bpm : 120.0;
+		const double barSeconds = 240.0 / tempo;   // four beats to the bar
+		const double estimate   = hostSeconds / barSeconds;
+		const double within     = Clamp01( barPhase );
 
-		const float bars = within + std::round( estimate - within );
+		const double bars = within + std::round( estimate - within );
 
-		driven = ( sync == Sync::Beat ? bars * 4.0f : bars ) * speed;
+		driven = ( sync == Sync::Beat ? bars * 4.0 : bars ) * speed;
 		break;
 	}
 
@@ -736,7 +939,7 @@ float ShuntPlugin::CurrentPhase() const
 		// from Resolume's own BPM-synced animation, or from a keyframe, or from
 		// a MIDI fader -- and a second clock underneath it would fight whatever
 		// is doing the driving.
-		driven = 0.0f;
+		driven = 0.0;
 		break;
 	}
 
@@ -862,7 +1065,7 @@ double ShuntPlugin::ClockScaleForTest() const
 	return clockScale;
 }
 
-float ShuntPlugin::CurrentPhaseForTest() const
+double ShuntPlugin::CurrentPhaseForTest() const
 {
 	return CurrentPhase();
 }
@@ -1075,6 +1278,10 @@ void ShuntPlugin::Render( int width, int height, GLuint inputTexture, float maxU
 	if( !backgroundShader.IsReady() || !shapeShader.IsReady() )
 		return;
 
+	// Everything below is put back as the host had it when this goes out of
+	// scope -- including UpdateImage's upload, which binds on unit 1.
+	const HostGLState hostState;
+
 	UpdateClock();
 	UpdatePhaseAnchor();
 
@@ -1116,6 +1323,27 @@ void ShuntPlugin::Render( int width, int height, GLuint inputTexture, float maxU
 	case MaskMode::Hide:      sampleMode = 3; break;
 	case MaskMode::Over:
 	default:                  sampleMode = 0; break;
+	}
+
+	//-----------------------------------------------------------------------
+	// Straight alpha, for the source.
+	//
+	// Resolume reads a source's output as straight alpha, and the passes below
+	// blend premultiplied. With an opaque background every pixel comes out
+	// opaque -- Over, Add and Max all leave an alpha of 1 at 1 -- and the two
+	// conventions are the same bytes, so the source draws straight to the host
+	// exactly as it always has. Anything see-through (Background Alpha, or
+	// Mix, below 1) is drawn into the source's own buffer and resolved on the
+	// way out. See kResolveFragmentShader.
+	//-----------------------------------------------------------------------
+	const float backAlpha = matte ? mix : Clamp01( params[ PT_BACK_OPACITY ] ) * mix;
+	const bool resolve    = !overInput && ( backAlpha < 1.0f || alwaysResolve ) && resolveShader.IsReady()
+	                        && EnsureResolveTarget( width, height );
+	resolvedLastFrame = resolve;
+	if( resolve )
+	{
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, resolveFbo );
+		glViewport( 0, 0, width, height );
 	}
 
 	glBindVertexArray( emptyVAO );
@@ -1286,23 +1514,27 @@ void ShuntPlugin::Render( int width, int height, GLuint inputTexture, float maxU
 		// Two instances per shape when there are shadows -- its shadow, then
 		// itself -- so each shadow lands on the older shapes and not on its own.
 		glDrawArraysInstanced( GL_TRIANGLE_STRIP, 0, 4, shadows ? count * 2 : count );
-
-		glActiveTexture( GL_TEXTURE1 );
-		glBindTexture( GL_TEXTURE_2D, 0 );
-		glActiveTexture( GL_TEXTURE0 );
 	}
 
 	//-----------------------------------------------------------------------
-	// Leave the state as the host is entitled to find it.
+	// Pass 3, a see-through source only: to the host, as straight alpha.
 	//-----------------------------------------------------------------------
-	glDisable( GL_BLEND );
-	glBlendEquation( GL_FUNC_ADD );
-	glBlendFunc( GL_ONE, GL_ONE_MINUS_SRC_ALPHA );
-	glBlendColor( 0.0f, 0.0f, 0.0f, 0.0f );
-	glUseProgram( 0 );
-	glBindVertexArray( 0 );
-	glActiveTexture( GL_TEXTURE0 );
-	glBindTexture( GL_TEXTURE_2D, 0 );
+	if( resolve )
+	{
+		const GLint* view = hostState.Viewport();
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, hostState.DrawFramebuffer() );
+		glViewport( view[ 0 ], view[ 1 ], view[ 2 ], view[ 3 ] );
+		glDisable( GL_BLEND );
+		glUseProgram( resolveShader.GetGLID() );
+		glActiveTexture( GL_TEXTURE0 );
+		glBindTexture( GL_TEXTURE_2D, resolveTexture );
+		resolveShader.Set( "Picture", 0 );
+		glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
+	}
+
+	// The host's state -- blending, bindings, program, vertex array, the
+	// framebuffers and the viewport -- goes back as it was when hostState
+	// leaves scope.
 }
 
 FFResult ShuntPlugin::ProcessOpenGL( ProcessOpenGLStruct* pGL )

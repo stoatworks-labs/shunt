@@ -193,7 +193,15 @@ struct QueueParams
 
 	/// Cycles. Unbounded and monotonic — `Shunt.cpp` builds it from the host
 	/// clock or the host's bar position.
-	float phase = 0.0f;
+	///
+	/// A double, and wrapped to the part of a cycle that shows in double before
+	/// anything becomes a float. Resolume's clock is not small: Arena 7.29 on
+	/// macOS sent 88,113 s a minute after it launched, which at the default
+	/// Speed is a phase of about 17,600, where a float steps in a fifth of a
+	/// percent of a cycle -- about 9 px of a shape's slide at 1080p, half of
+	/// what it moves in a frame at 50 fps. The train juddered, and the longer
+	/// the machine had been up the worse it got.
+	double phase = 0.0;
 
 	/// Where the head of the queue stops, as a fraction of the frame's span
 	/// along the direction of travel. 1.0 puts it at the far edge.

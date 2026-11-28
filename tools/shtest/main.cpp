@@ -13,7 +13,10 @@
         --list            parameters, with their types and defaults
         --clock           the host clock unit, measured rather than guessed
         --speed           a Speed change does not teleport the train
+        --late            smooth at Resolume's clock (88,113 s) and at ten days
         --presets         every factory preset survives every host behaviour
+        --names           every control has its own address in Arena
+        --diag            quick constructors, and a log folder made without a shell
         --tile            every shape's run is exactly one cycle long
         --place           where every shape landed, against Queue.cpp
         --gap             standing shapes really are one gap apart, both units
@@ -26,10 +29,13 @@
         --lanes           each set on its own lane, and never on the last one
         --shadow          drop shadows fall away from the light
         --image           a picture, a folder, a sprite sheet, on the shapes
+        --alpha           the source hands over straight alpha, the effect premultiplied
+        --glstate         the host's GL state is put back, and cannot change the picture
         --cost            ms/frame at 720p, 1080p and 4K
         --pipe            raw RGBA frames in, raw RGBA frames out (see runPipe)
         --script PATH     cues for --pipe: `frame  Parameter Name  value`
         --fps F           the frame rate --pipe's clock runs at (default 30)
+        --repeat N        --pipe draws every frame N times at the same host time
         --effect          use the effect variant (with --out, --list, --pipe)
         --file "Name=P"   set a file parameter (the Image) by name
 
@@ -63,6 +69,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -75,6 +82,7 @@
 #include <vector>
 
 #include "Controls.h"
+#include "Diag.h"
 #include "Presets.h"
 #include "Queue.h"
 #include "Shapes.h"
@@ -721,7 +729,9 @@ int tileCheck()
 			//---------------------------------------------------------------
 			QueueParams at = p;
 
-			at.phase = static_cast< float >( slot ) / static_cast< float >( c.count );
+			// In double, as the plugin hands the phase over: a float slot/count
+			// that rounds down a hair lands the age just under 1 rather than on 0.
+			at.phase = static_cast< double >( slot ) / static_cast< double >( c.count );
 			const Wagon first = SolveSlot( at, slot );
 			if( std::fabs( first.depth - ( -m ) ) > 1e-4f )
 			{
@@ -736,7 +746,7 @@ int tileCheck()
 			// than allowing for it, or the tolerance has to be loose enough to
 			// hide a real error.
 			constexpr float kEps = 1e-4f;
-			at.phase = static_cast< float >( slot ) / static_cast< float >( c.count ) - kEps;
+			at.phase = static_cast< double >( slot ) / static_cast< double >( c.count ) - kEps;
 			const Wagon last     = SolveSlot( at, slot );
 			const float endsAt   = 1.0f + m - v * kEps;
 			if( std::fabs( last.depth - endsAt ) > 1e-4f )
@@ -756,8 +766,8 @@ int tileCheck()
 			int standingHits = 0;
 			for( int step = 0; step < 2000; ++step )
 			{
-				at.phase = static_cast< float >( slot ) / static_cast< float >( c.count )
-				           + static_cast< float >( step ) / 2000.0f;
+				at.phase = static_cast< double >( slot ) / static_cast< double >( c.count )
+				           + static_cast< double >( step ) / 2000.0;
 				const Wagon w = SolveSlot( at, slot );
 
 				if( w.depth < previous - 1e-4f )
@@ -2174,13 +2184,19 @@ int matteCheck()
 	};
 
 	// The shape is deliberately red, shaded, shadowed, added and on a
-	// half-transparent grey background: a matte has to throw ALL of that away,
+	// half-transparent white background: a matte has to throw ALL of that away,
 	// and a matte that kept any of it would not key cleanly.
+	//
+	// The source's output is STRAIGHT alpha, because that is how Resolume
+	// reads a source: the half-transparent white background is white at half
+	// alpha, and a matte faded by Mix keeps its colour and loses alpha. Up to
+	// 0.2.0 these said 0.5 grey, which is the premultiplied picture Arena then
+	// dimmed a second time. `--alpha` is the check that is about this.
 	const Case cases[] = {
-		{ "Over",           SourceOutput::Normal,       1.0f, { 1, 0, 0, 1 }, { 0.5, 0.5, 0.5, 0.5 } },
+		{ "Over",           SourceOutput::Normal,       1.0f, { 1, 0, 0, 1 }, { 1, 1, 1, 0.5 } },
 		{ "Matte",          SourceOutput::Matte,        1.0f, { 1, 1, 1, 1 }, { 0, 0, 0, 1 } },
 		{ "Inverse Matte",  SourceOutput::InverseMatte, 1.0f, { 0, 0, 0, 1 }, { 1, 1, 1, 1 } },
-		{ "Matte, Mix 0.5", SourceOutput::Matte,        0.5f, { 0.5, 0.5, 0.5, 0.5 }, { 0, 0, 0, 0.5 } },
+		{ "Matte, Mix 0.5", SourceOutput::Matte,        0.5f, { 1, 1, 1, 0.5 }, { 0, 0, 0, 0.5 } },
 		{ "Over, Mix 0",    SourceOutput::Normal,       0.0f, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 	};
 
@@ -2803,6 +2819,553 @@ int imageCheck()
 }
 
 //---------------------------------------------------------------------------
+// --alpha
+//
+// Resolume reads an FFGL SOURCE's output as STRAIGHT alpha and an EFFECT's
+// input and output as PREMULTIPLIED (measured in Arena 7.29 across the fleet,
+// 2026-11-28: a source's white background at 50% read 64 over black, not 128).
+// So the source has to hand over straight alpha, and the effect has to stay as
+// it is. Everything here is read off the plugin's own output bytes.
+//---------------------------------------------------------------------------
+namespace alphatest
+{
+using Px = std::array< int, 4 >;
+
+Px bytesAt( const std::vector< unsigned char >& image, int width, int height, double x, double y )
+{
+	const int col   = std::clamp( static_cast< int >( x * width ), 0, width - 1 );
+	const int glRow = std::clamp( static_cast< int >( ( 1.0 - y ) * height ), 0, height - 1 );
+	const unsigned char* p = &image[ ( static_cast< size_t >( glRow ) * width + col ) * 4 ];
+	return Px{ p[ 0 ], p[ 1 ], p[ 2 ], p[ 3 ] };
+}
+
+bool nearPx( const Px& a, const Px& b, int tol = 2 )
+{
+	for( int i = 0; i < 4; ++i )
+		if( std::abs( a[ i ] - b[ i ] ) > tol )
+			return false;
+	return true;
+}
+
+std::string describePx( const Px& a )
+{
+	char text[ 48 ];
+	snprintf( text, sizeof( text ), "%d %d %d a%d", a[ 0 ], a[ 1 ], a[ 2 ], a[ 3 ] );
+	return text;
+}
+
+/// A clip of one premultiplied colour, the way Resolume hands an effect one.
+GLuint flatClip( int width, int height, Px premultiplied )
+{
+	std::vector< unsigned char > pixels( static_cast< size_t >( width ) * height * 4 );
+	for( size_t i = 0; i < pixels.size(); i += 4 )
+		for( int c = 0; c < 4; ++c )
+			pixels[ i + static_cast< size_t >( c ) ] = static_cast< unsigned char >( premultiplied[ c ] );
+
+	GLuint texture = 0;
+	glGenTextures( 1, &texture );
+	glBindTexture( GL_TEXTURE_2D, texture );
+	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data() );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+	glBindTexture( GL_TEXTURE_2D, 0 );
+	return texture;
+}
+} // namespace alphatest
+
+int alphaCheck()
+{
+	using namespace alphatest;
+
+	const int width  = 480;
+	const int height = 270;
+	int failures     = 0;
+
+	Target target = makeTarget( width, height );
+
+	auto report = [ & ]( bool ok, const std::string& what ) {
+		printf( "  %s alpha %s\n", ok ? "ok  " : "FAIL", what.c_str() );
+		if( !ok )
+			++failures;
+	};
+
+	// One white or coloured disc standing in the middle of a source, over a
+	// background of the given colour and alpha.
+	auto source = [ & ]( ShuntPlugin& plugin, float backLevel, float backAlpha, Wagon& where ) -> bool {
+		if( !prepare( plugin, width, height ) )
+			return false;
+		configureSingle( plugin, Shape::Circle, 0.25f );
+		plugin.SetFloatParameter( PT_BACK_R, backLevel );
+		plugin.SetFloatParameter( PT_BACK_G, backLevel );
+		plugin.SetFloatParameter( PT_BACK_B, backLevel );
+		plugin.SetFloatParameter( PT_BACK_OPACITY, backAlpha );
+		float phase = 0.0f;
+		if( !singleStanding( plugin, width, height, phase, where ) )
+			return false;
+		plugin.SetPhaseOverride( phase );
+		return true;
+	};
+
+	//-----------------------------------------------------------------------
+	// The source's background, alone. Arena's own measurement, as the plugin
+	// sees it: white at 50% and at 25%.
+	//-----------------------------------------------------------------------
+	const float backAlphas[] = { 0.5f, 0.25f };
+	for( float backAlpha : backAlphas )
+	{
+		ShuntPlugin plugin( false );
+		Wagon w;
+		if( !source( plugin, 1.0f, backAlpha, w ) )
+			return 1;
+		plugin.SetFloatParameter( PT_OPACITY, 0.0f );
+		render( plugin, target );
+		const Px got  = bytesAt( readBytes( target ), width, height, 0.5, 0.5 );
+		const int a   = static_cast< int >( std::lround( backAlpha * 255.0f ) );
+		const Px want = { 255, 255, 255, a };
+		char what[ 160 ];
+		snprintf( what, sizeof( what ), "source: white background at %.0f%% reads %s (want %s, straight)",
+		          backAlpha * 100.0f, describePx( got ).c_str(), describePx( want ).c_str() );
+		report( nearPx( got, want ), what );
+		plugin.DeInitGL();
+	}
+
+	//-----------------------------------------------------------------------
+	// A half-opaque red disc over a transparent background is full red at
+	// half alpha -- not dark red at half alpha.
+	//-----------------------------------------------------------------------
+	{
+		ShuntPlugin plugin( false );
+		Wagon w;
+		if( !source( plugin, 0.0f, 0.0f, w ) )
+			return 1;
+		plugin.SetFloatParameter( PT_COLOUR_MODE, static_cast< float >( ColourMode::Solid ) );
+		plugin.SetFloatParameter( PT_SHAPE_R, 1.0f );
+		plugin.SetFloatParameter( PT_SHAPE_G, 0.0f );
+		plugin.SetFloatParameter( PT_SHAPE_B, 0.0f );
+		plugin.SetFloatParameter( PT_OPACITY, 0.5f );
+		render( plugin, target );
+		const std::vector< unsigned char > image = readBytes( target );
+		const Px in  = bytesAt( image, width, height, w.x, w.y );
+		const Px out = bytesAt( image, width, height, 0.03, 0.05 );
+		const bool ok = nearPx( in, { 255, 0, 0, 128 } ) && nearPx( out, { 0, 0, 0, 0 }, 0 );
+		report( ok, "source: red disc at Opacity 50% over nothing reads " + describePx( in )
+		            + " (want 255 0 0 a128), outside " + describePx( out ) + " (want 0 0 0 a0)" );
+		plugin.DeInitGL();
+	}
+
+	//-----------------------------------------------------------------------
+	// A soft white edge over a transparent background stays white all the way
+	// out: only its alpha falls. Premultiplied, every edge pixel is as grey as
+	// it is transparent, and Arena darkens it again -- a dark halo.
+	//-----------------------------------------------------------------------
+	{
+		ShuntPlugin plugin( false );
+		Wagon w;
+		if( !source( plugin, 0.0f, 0.0f, w ) )
+			return 1;
+		plugin.SetFloatParameter( PT_SOFTNESS, 1.0f );
+		render( plugin, target );
+		const std::vector< unsigned char > image = readBytes( target );
+
+		int edge = 0, grey = 0, darkest = 255;
+		const int glRow = std::clamp( static_cast< int >( ( 1.0 - w.y ) * height ), 0, height - 1 );
+		for( int col = 0; col < width; ++col )
+		{
+			const unsigned char* p = &image[ ( static_cast< size_t >( glRow ) * width + col ) * 4 ];
+			if( p[ 3 ] < 8 || p[ 3 ] > 247 )
+				continue;
+			++edge;
+			const int least = std::min( { int( p[ 0 ] ), int( p[ 1 ] ), int( p[ 2 ] ) } );
+			darkest         = std::min( darkest, least );
+			if( least < 250 )
+				++grey;
+		}
+		char what[ 160 ];
+		snprintf( what, sizeof( what ), "source: soft white edge over nothing, %d edge pixels, %d not white (darkest %d)",
+		          edge, grey, darkest );
+		report( edge >= 10 && grey == 0, what );
+		plugin.DeInitGL();
+	}
+
+	//-----------------------------------------------------------------------
+	// Mix fades the source's whole output to transparent: the white disc on
+	// opaque black, at Mix 50%, is white and black at half alpha.
+	//-----------------------------------------------------------------------
+	{
+		ShuntPlugin plugin( false );
+		Wagon w;
+		if( !source( plugin, 0.0f, 1.0f, w ) )
+			return 1;
+		plugin.SetFloatParameter( PT_MIX, 0.5f );
+		render( plugin, target );
+		const std::vector< unsigned char > image = readBytes( target );
+		const Px in  = bytesAt( image, width, height, w.x, w.y );
+		const Px out = bytesAt( image, width, height, 0.03, 0.05 );
+		const bool ok = nearPx( in, { 255, 255, 255, 128 } ) && nearPx( out, { 0, 0, 0, 128 } );
+		report( ok, "source: Mix 50% reads " + describePx( in ) + " in the disc (want 255 255 255 a128), "
+		            + describePx( out ) + " outside (want 0 0 0 a128)" );
+		plugin.DeInitGL();
+	}
+
+	//-----------------------------------------------------------------------
+	// An opaque picture -- the default, and every factory preset -- is the
+	// same bytes whichever way it is drawn: the direct path it takes, or the
+	// resolve pass forced on. And the default really does take the direct
+	// path, so the common case costs nothing.
+	//-----------------------------------------------------------------------
+	{
+		ShuntPlugin direct( false );
+		ShuntPlugin resolved( false );
+		if( !prepare( direct, width, height ) || !prepare( resolved, width, height ) )
+			return 1;
+		resolved.SetAlwaysResolveForTest( true );
+
+		int differing = 0;
+		bool paths    = true;
+		for( int preset = 0; preset <= presets::kCount; ++preset )
+		{
+			for( ShuntPlugin* p : { &direct, &resolved } )
+			{
+				p->SetFloatParameter( PT_PRESET, static_cast< float >( preset ) );
+				p->SetFloatParameter( PT_SHADOW, preset % 2 == 0 ? 0.0f : 1.0f );
+				p->SetFloatParameter( PT_BACK_R, preset % 2 == 0 ? 0.0f : 0.4f );
+				p->SetPhaseOverride( 0.29f + 0.13f * static_cast< float >( preset ) );
+			}
+			render( direct, target );
+			const std::vector< unsigned char > a = readBytes( target );
+			paths = paths && !direct.ResolvedLastFrameForTest();
+			render( resolved, target );
+			const std::vector< unsigned char > b = readBytes( target );
+			paths = paths && resolved.ResolvedLastFrameForTest();
+			for( size_t i = 0; i < a.size(); ++i )
+				differing += a[ i ] != b[ i ] ? 1 : 0;
+		}
+		char what[ 160 ];
+		snprintf( what, sizeof( what ), "source: opaque frames, Custom and %d presets, %d bytes differ between the direct and resolved paths%s",
+		          presets::kCount, differing, paths ? "" : " (and a frame took the wrong path)" );
+		report( differing == 0 && paths, what );
+		direct.DeInitGL();
+		resolved.DeInitGL();
+	}
+
+	//-----------------------------------------------------------------------
+	// The effect is premultiplied in and out, and stays so: a half-alpha white
+	// clip passes through untouched outside the shape, and each mode does the
+	// premultiplied thing inside it.
+	//-----------------------------------------------------------------------
+	{
+		const Px half = { 128, 128, 128, 128 };
+		const GLuint clip = flatClip( width, height, half );
+
+		struct Case
+		{
+			const char* name;
+			MaskMode mode;
+			float opacity;
+			Px inside;
+			Px outside;
+		};
+		const Case cases[] = {
+			{ "Over",              MaskMode::Over,   1.0f, { 255, 255, 255, 255 }, half },
+			{ "Over, Opacity 50%", MaskMode::Over,   0.5f, { 191, 191, 191, 191 }, half },
+			{ "Reveal",            MaskMode::Reveal, 1.0f, half,                   { 0, 0, 0, 0 } },
+			{ "Hide",              MaskMode::Hide,   1.0f, { 0, 0, 0, 0 },         half },
+		};
+
+		for( const Case& c : cases )
+		{
+			ShuntPlugin plugin( true );
+			if( !prepare( plugin, width, height ) )
+				return 1;
+			configureSingle( plugin, Shape::Circle, 0.25f );
+			plugin.SetFloatParameter( PT_MASK_MODE, static_cast< float >( c.mode ) );
+			plugin.SetFloatParameter( PT_OPACITY, c.opacity );
+			float phase = 0.0f;
+			Wagon w;
+			if( !singleStanding( plugin, width, height, phase, w ) )
+				return 1;
+			plugin.SetPhaseOverride( phase );
+			render( plugin, target, clip );
+			const std::vector< unsigned char > image = readBytes( target );
+			const Px in  = bytesAt( image, width, height, w.x, w.y );
+			const Px out = bytesAt( image, width, height, 0.03, 0.05 );
+			report( nearPx( in, c.inside ) && nearPx( out, c.outside ),
+			        std::string( "effect: " ) + c.name + " over a half-alpha clip, inside " + describePx( in )
+			            + " (want " + describePx( c.inside ) + "), outside " + describePx( out )
+			            + " (want " + describePx( c.outside ) + "), premultiplied" );
+			plugin.DeInitGL();
+		}
+		glDeleteTextures( 1, &clip );
+	}
+
+	releaseTarget( target );
+	printf( "alpha: %d failures\n", failures );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --glstate
+//
+// A plugin draws inside somebody else's renderer, so whatever GL state it
+// found it has to leave: blending, the bindings on both texture units it uses,
+// the active unit, the program, the vertex array, both framebuffers, the
+// viewport. Each case dirties all of it, draws, and compares -- and also
+// compares the picture against one drawn from GL's defaults, because a host
+// that left blending, culling or a scissor on must not change what is drawn.
+//---------------------------------------------------------------------------
+namespace glstatetest
+{
+struct Snapshot
+{
+	GLint program = 0, vertexArray = 0, activeTexture = 0, texture0 = 0, texture1 = 0;
+	GLint drawFbo = 0, readFbo = 0, viewport[ 4 ] = {};
+	GLboolean blend = 0, depth = 0, scissor = 0, cull = 0;
+	GLint srcRGB = 0, dstRGB = 0, srcAlpha = 0, dstAlpha = 0, eqRGB = 0, eqAlpha = 0;
+	GLfloat blendColour[ 4 ] = {};
+	GLint unpackAlignment = 0;
+
+	static Snapshot Take()
+	{
+		Snapshot s;
+		glGetIntegerv( GL_CURRENT_PROGRAM, &s.program );
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &s.vertexArray );
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &s.activeTexture );
+		glActiveTexture( GL_TEXTURE0 );
+		glGetIntegerv( GL_TEXTURE_BINDING_2D, &s.texture0 );
+		glActiveTexture( GL_TEXTURE1 );
+		glGetIntegerv( GL_TEXTURE_BINDING_2D, &s.texture1 );
+		glActiveTexture( static_cast< GLenum >( s.activeTexture ) );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &s.drawFbo );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &s.readFbo );
+		glGetIntegerv( GL_VIEWPORT, s.viewport );
+		s.blend   = glIsEnabled( GL_BLEND );
+		s.depth   = glIsEnabled( GL_DEPTH_TEST );
+		s.scissor = glIsEnabled( GL_SCISSOR_TEST );
+		s.cull    = glIsEnabled( GL_CULL_FACE );
+		glGetIntegerv( GL_BLEND_SRC_RGB, &s.srcRGB );
+		glGetIntegerv( GL_BLEND_DST_RGB, &s.dstRGB );
+		glGetIntegerv( GL_BLEND_SRC_ALPHA, &s.srcAlpha );
+		glGetIntegerv( GL_BLEND_DST_ALPHA, &s.dstAlpha );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &s.eqRGB );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &s.eqAlpha );
+		glGetFloatv( GL_BLEND_COLOR, s.blendColour );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &s.unpackAlignment );
+		return s;
+	}
+
+	/// The names of everything that differs, comma-separated; empty if none.
+	std::string Diff( const Snapshot& o ) const
+	{
+		std::string out;
+		auto note = [ &out ]( bool same, const char* name ) {
+			if( !same )
+				out += ( out.empty() ? "" : ", " ) + std::string( name );
+		};
+		note( program == o.program, "program" );
+		note( vertexArray == o.vertexArray, "vertex array" );
+		note( activeTexture == o.activeTexture, "active texture" );
+		note( texture0 == o.texture0, "texture unit 0" );
+		note( texture1 == o.texture1, "texture unit 1" );
+		note( drawFbo == o.drawFbo, "draw framebuffer" );
+		note( readFbo == o.readFbo, "read framebuffer" );
+		note( std::equal( viewport, viewport + 4, o.viewport ), "viewport" );
+		note( blend == o.blend, "blend enable" );
+		note( depth == o.depth, "depth test" );
+		note( scissor == o.scissor, "scissor test" );
+		note( cull == o.cull, "face culling" );
+		note( srcRGB == o.srcRGB && dstRGB == o.dstRGB && srcAlpha == o.srcAlpha && dstAlpha == o.dstAlpha, "blend function" );
+		note( eqRGB == o.eqRGB && eqAlpha == o.eqAlpha, "blend equation" );
+		note( std::equal( blendColour, blendColour + 4, o.blendColour ), "blend colour" );
+		note( unpackAlignment == o.unpackAlignment, "unpack alignment" );
+		return out;
+	}
+};
+
+GLuint compile( GLenum kind, const char* source )
+{
+	const GLuint shader = glCreateShader( kind );
+	glShaderSource( shader, 1, &source, nullptr );
+	glCompileShader( shader );
+	return shader;
+}
+} // namespace glstatetest
+
+int glstateCheck()
+{
+	using namespace glstatetest;
+
+	const int width  = 320;
+	const int height = 180;
+	const int inset  = 8;   // the host's viewport is not at the origin
+	int failures     = 0;
+
+	// What a host might have left bound: its own program, vertex array and
+	// textures, and a second framebuffer to read from.
+	const GLuint vs = compile( GL_VERTEX_SHADER, "#version 410 core\nvoid main() { gl_Position = vec4( 0.0 ); }\n" );
+	const GLuint fs = compile( GL_FRAGMENT_SHADER, "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n" );
+	const GLuint hostProgram = glCreateProgram();
+	glAttachShader( hostProgram, vs );
+	glAttachShader( hostProgram, fs );
+	glLinkProgram( hostProgram );
+	GLuint hostVAO = 0;
+	glGenVertexArrays( 1, &hostVAO );
+	const GLuint hostTexture0 = alphatest::flatClip( 4, 4, { 1, 2, 3, 4 } );
+	const GLuint hostTexture1 = alphatest::flatClip( 4, 4, { 5, 6, 7, 8 } );
+	Target elsewhere = makeTarget( 16, 16 );
+
+	Target target = makeTarget( width + 2 * inset, height + 2 * inset );
+	const GLuint clip = makeTestClip( width, height );
+
+	char dirTemplate[] = "/tmp/shtest-glstate-XXXXXX";
+	const char* made   = mkdtemp( dirTemplate );
+	const std::string picture = std::string( made != nullptr ? made : "/tmp" ) + "/grid.png";
+	imagetest::writeGrid( picture, 2, 2, 32, { imagetest::kRed, imagetest::kGreen, imagetest::kBlue, imagetest::kYellow } );
+
+	struct Case
+	{
+		const char* name;
+		bool effect;
+		std::vector< std::pair< unsigned int, float > > settings;
+		bool image;
+	};
+	const Case cases[] = {
+		{ "source, defaults", false, {}, false },
+		{ "source, see-through (resolve pass)", false, { { PT_BACK_OPACITY, 0.5f }, { PT_BACK_R, 1.0f } }, false },
+		{ "source, Mix 60%, shadows, image", false, { { PT_MIX, 0.6f }, { PT_SHADOW, 1.0f }, { PT_BACK_R, 0.5f } }, true },
+		{ "source, Max", false, { { PT_BLEND, 2.0f }, { PT_OPACITY, 0.5f } }, false },
+		{ "effect, Over", true, {}, false },
+		{ "effect, Hide", true, { { PT_MASK_MODE, static_cast< float >( MaskMode::Hide ) } }, false },
+		{ "effect, Reveal, image", true, { { PT_MASK_MODE, static_cast< float >( MaskMode::Reveal ) } }, true },
+	};
+
+	auto draw = [ & ]( ShuntPlugin& plugin, GLuint input, bool dirty, Snapshot& before ) {
+		glBindFramebuffer( GL_FRAMEBUFFER, target.fbo );
+		glDisable( GL_SCISSOR_TEST );
+		glViewport( inset, inset, width, height );
+		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+		glClear( GL_COLOR_BUFFER_BIT );
+
+		if( dirty )
+		{
+			glBindFramebuffer( GL_READ_FRAMEBUFFER, elsewhere.fbo );
+			glUseProgram( hostProgram );
+			glBindVertexArray( hostVAO );
+			glActiveTexture( GL_TEXTURE0 );
+			glBindTexture( GL_TEXTURE_2D, hostTexture0 );
+			glActiveTexture( GL_TEXTURE1 );
+			glBindTexture( GL_TEXTURE_2D, hostTexture1 );
+			glActiveTexture( GL_TEXTURE3 );
+			glEnable( GL_BLEND );
+			glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA );
+			glBlendEquationSeparate( GL_FUNC_ADD, GL_FUNC_REVERSE_SUBTRACT );
+			glBlendColor( 0.1f, 0.2f, 0.3f, 0.4f );
+			glEnable( GL_SCISSOR_TEST );
+			glScissor( inset, inset, width / 2, height / 2 );
+			glEnable( GL_CULL_FACE );
+			glEnable( GL_DEPTH_TEST );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, 1 );
+		}
+		else
+		{
+			// GL's defaults, which is what every other check here draws from.
+			glUseProgram( 0 );
+			glBindVertexArray( 0 );
+			glActiveTexture( GL_TEXTURE1 );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+			glActiveTexture( GL_TEXTURE0 );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+			glDisable( GL_BLEND );
+			glBlendFunc( GL_ONE, GL_ZERO );
+			glBlendEquation( GL_FUNC_ADD );
+			glBlendColor( 0.0f, 0.0f, 0.0f, 0.0f );
+			glDisable( GL_SCISSOR_TEST );
+			glDisable( GL_CULL_FACE );
+			glDisable( GL_DEPTH_TEST );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		}
+
+		before = Snapshot::Take();
+		plugin.Render( width, height, input, 1.0f, 1.0f );
+		glFinish();
+	};
+
+	for( const Case& c : cases )
+	{
+		std::vector< unsigned char > pictures[ 2 ];
+		std::string leaked;
+
+		for( int dirty = 0; dirty < 2; ++dirty )
+		{
+			ShuntPlugin plugin( c.effect );
+			if( !prepare( plugin, width, height ) )
+				return 1;
+			for( const auto& s : c.settings )
+				plugin.SetFloatParameter( s.first, s.second );
+			if( c.image )
+				plugin.SetTextParameter( PT_IMAGE_FILE, picture.c_str() );
+			plugin.SetPhaseOverride( 0.43f );
+
+			Snapshot before;
+			// Twice: the first frame is the one that uploads the image and
+			// makes the resolve buffer, the second is every frame after.
+			for( int frame = 0; frame < 2; ++frame )
+			{
+				draw( plugin, c.effect ? clip : 0, dirty == 1, before );
+				const std::string diff = Snapshot::Take().Diff( before );
+				if( !diff.empty() && leaked.empty() )
+					leaked = std::string( dirty ? "dirty" : "default" ) + " state, frame " + std::to_string( frame + 1 ) + ": " + diff;
+			}
+
+			glDisable( GL_SCISSOR_TEST );
+			pictures[ dirty ] = readBytes( target );
+			plugin.DeInitGL();
+		}
+
+		int differing = 0;
+		for( size_t i = 0; i < pictures[ 0 ].size(); ++i )
+			differing += pictures[ 0 ][ i ] != pictures[ 1 ][ i ] ? 1 : 0;
+
+		if( leaked.empty() && differing == 0 )
+			printf( "  ok   glstate %-36s host state put back; same picture from a dirty context\n", c.name );
+		else
+		{
+			printf( "  FAIL glstate %-36s %s%s%d bytes differ from the picture drawn from GL's defaults\n", c.name,
+			        leaked.empty() ? "" : "not put back -- ", leaked.empty() ? "" : ( leaked + "; " ).c_str(), differing );
+			++failures;
+		}
+	}
+
+	// Leave the context as the other checks expect it.
+	glUseProgram( 0 );
+	glBindVertexArray( 0 );
+	glActiveTexture( GL_TEXTURE0 );
+	glBindTexture( GL_TEXTURE_2D, 0 );
+	glDisable( GL_BLEND );
+	glDisable( GL_CULL_FACE );
+	glDisable( GL_DEPTH_TEST );
+	glDisable( GL_SCISSOR_TEST );
+	glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+
+	glDeleteProgram( hostProgram );
+	glDeleteShader( vs );
+	glDeleteShader( fs );
+	glDeleteVertexArrays( 1, &hostVAO );
+	glDeleteTextures( 1, &hostTexture0 );
+	glDeleteTextures( 1, &hostTexture1 );
+	glDeleteTextures( 1, &clip );
+	releaseTarget( elsewhere );
+	releaseTarget( target );
+	if( made != nullptr )
+	{
+		unlink( picture.c_str() );
+		rmdir( made );
+	}
+
+	printf( "glstate: %zu cases, %d failures\n", sizeof( cases ) / sizeof( cases[ 0 ] ), failures );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
 // --clock
 //
 // No GL. The host clock's unit is MEASURED against a real one rather than
@@ -2872,14 +3435,14 @@ int speedCheck()
 	plugin.SetTime( 600.0 );
 	plugin.TickClockForTest();
 
-	const float before = plugin.CurrentPhaseForTest();
+	const double before = plugin.CurrentPhaseForTest();
 
 	plugin.SetFloatParameter( PT_SPEED, 0.8f );
 	plugin.TickClockForTest();
 
-	const float after = plugin.CurrentPhaseForTest();
+	const double after = plugin.CurrentPhaseForTest();
 
-	if( std::fabs( after - before ) > 1e-3f )
+	if( std::fabs( after - before ) > 1e-3 )
 	{
 		printf( "  FAIL speed: phase jumped from %.4f to %.4f on a Speed change\n", before, after );
 		printf( "speed: 1 check, 1 failure\n" );
@@ -2889,11 +3452,11 @@ int speedCheck()
 	// And it must then run at the NEW rate, or the anchor has frozen it.
 	plugin.SetTime( 610.0 );
 	plugin.TickClockForTest();
-	const float later = plugin.CurrentPhaseForTest();
+	const double later = plugin.CurrentPhaseForTest();
 
-	const float rate = ( later - after ) / 10.0f;
+	const double rate = ( later - after ) / 10.0;
 	const float want = SpeedFromParam( 0.8f );
-	if( std::fabs( rate - want ) > 1e-3f )
+	if( std::fabs( rate - want ) > 1e-3 )
 	{
 		printf( "  FAIL speed: after the change it runs at %.4f cycles/s, Speed says %.4f\n", rate, want );
 		printf( "speed: 1 check, 1 failure\n" );
@@ -2903,6 +3466,335 @@ int speedCheck()
 	printf( "  ok   speed: phase held at %.4f across a change, then ran at %.4f cycles/s\n", after, rate );
 	printf( "speed: 1 check, 0 failures\n" );
 	return 0;
+}
+
+//---------------------------------------------------------------------------
+// --late
+//
+// No GL. Resolume's clock is not small: Arena 7.29 on macOS sent 88,113 s a
+// minute after launch, in milliseconds. The phase is that times the speed --
+// tens of thousands of cycles -- and up to 0.2.0 it reached the queue as a
+// float, which there steps in a fifth of a percent of a cycle: the train
+// juddered, worse the longer the machine had been up.
+//
+// So the train has to be where it would be at 1 s, to well under a pixel, at
+// Arena's clock and at ten days, in every sync mode; and a host that sends
+// milliseconds the way Resolume does has to get smooth motion once the clock's
+// unit is settled.
+//---------------------------------------------------------------------------
+int lateCheck()
+{
+	const int width  = 1920;
+	const int height = 1080;
+	const double fps = 50.0;   // Resolume's own rate
+	const int frames = 100;
+	int failures     = 0;
+
+	// Slot-indexed, so the two runs are compared shape for shape.
+	auto bySlot = []( const std::vector< Wagon >& wagons ) {
+		std::vector< Wagon > out( wagons.size() );
+		for( const Wagon& w : wagons )
+			if( w.slot >= 0 && w.slot < static_cast< int >( out.size() ) )
+				out[ static_cast< size_t >( w.slot ) ] = w;
+		return out;
+	};
+
+	//-----------------------------------------------------------------------
+	// Free: the frame at Arena's clock against the frame at a small clock
+	// with the same fraction of a cycle. Hue Cycle too, which turns with the
+	// phase.
+	//-----------------------------------------------------------------------
+	const double starts[] = { 1.0, 88113.55, 864000.55 };
+	for( double start : starts )
+	{
+		ShuntPlugin late( false );
+		ShuntPlugin early( false );
+		for( ShuntPlugin* p : { &late, &early } )
+		{
+			p->SetClockScaleForTest( 1.0 );
+			p->SetFloatParameter( PT_COLOUR_MODE, static_cast< float >( ColourMode::HueCycle ) );
+		}
+
+		// Speed is cycles per second and the anchor starts at zero, so the
+		// small clock that shows the same picture is the same fraction of a
+		// cycle into its second cycle.
+		const double speed    = SpeedFromParam( late.GetFloatParameter( PT_SPEED ) );
+		const double cycles   = start * speed;
+		const double earlyAt  = ( 1.0 + ( cycles - std::floor( cycles ) ) ) / speed;
+
+		double worstPx = 0.0, worstHue = 0.0;
+		for( int k = 0; k < frames; ++k )
+		{
+			late.SetTime( start + k / fps );
+			early.SetTime( earlyAt + k / fps );
+			late.TickClockForTest();
+			early.TickClockForTest();
+
+			const QueueParams lq = late.CurrentQueue( width, height );
+			const QueueParams eq = early.CurrentQueue( width, height );
+			std::vector< Wagon > lw, ew;
+			Solve( lq, lw );
+			Solve( eq, ew );
+			lw = bySlot( lw );
+			ew = bySlot( ew );
+			for( size_t i = 0; i < lw.size() && i < ew.size(); ++i )
+			{
+				worstPx  = std::max( worstPx, std::fabs( double( lw[ i ].x ) - ew[ i ].x ) * width );
+				worstPx  = std::max( worstPx, std::fabs( double( lw[ i ].y ) - ew[ i ].y ) * height );
+				worstHue = std::max( { worstHue, std::fabs( double( lw[ i ].r ) - ew[ i ].r ),
+				                       std::fabs( double( lw[ i ].g ) - ew[ i ].g ), std::fabs( double( lw[ i ].b ) - ew[ i ].b ) } );
+			}
+		}
+
+		const bool ok = worstPx < 0.01 && worstHue < 1e-3;
+		printf( "  %s late Free at %10.2f s (phase %9.1f): shapes within %.4f px of the 1 s picture, colour within %.5f\n",
+		        ok ? "ok  " : "FAIL", start, cycles, worstPx, worstHue );
+		if( !ok )
+			++failures;
+	}
+
+	//-----------------------------------------------------------------------
+	// Beat and Bar: no small-clock twin exists (the bar count times the speed
+	// is not a whole number of cycles), so the claim is the contract itself --
+	// the phase moves by exactly Speed per bar, or per beat, every frame --
+	// read off as the distance a sliding shape would be out, in pixels.
+	//-----------------------------------------------------------------------
+	const Sync syncs[] = { Sync::Beat, Sync::Bar };
+	const double lateStarts[] = { 88113.55, 864000.55 };
+	for( Sync sync : syncs )
+	{
+		for( double start : lateStarts )
+		{
+			ShuntPlugin plugin( false );
+			plugin.SetClockScaleForTest( 1.0 );
+			plugin.SetFloatParameter( PT_SYNC, static_cast< float >( sync ) );
+
+			const double speed      = SpeedFromParam( plugin.GetFloatParameter( PT_SPEED ) );
+			const double barSeconds = 2.0;   // 120 BPM, four to the bar
+			const double perFrame   = ( 1.0 / fps ) / barSeconds * ( sync == Sync::Beat ? 4.0 : 1.0 ) * speed;
+
+			double previous = 0.0, worstCycles = 0.0, slide = 0.0;
+			for( int k = 0; k < frames; ++k )
+			{
+				const double t = start + k / fps;
+				plugin.SetTime( t );
+				plugin.SetBeatInfo( 120.0f, static_cast< float >( t / barSeconds - std::floor( t / barSeconds ) ) );
+				plugin.TickClockForTest();
+
+				const double phase = plugin.CurrentPhaseForTest();
+				slide              = SlideSpeed( plugin.CurrentQueue( width, height ) );
+				if( k > 0 )
+					worstCycles = std::max( worstCycles, std::fabs( ( phase - previous ) - perFrame ) );
+				previous = phase;
+			}
+
+			// The bar position arrives as a float (FFGL's SetBeatInfo takes
+			// one), good to a few parts in 10^8 of a bar: that much is the
+			// host's, not ours.
+			const double worstPx = worstCycles * slide * width;
+			const bool ok        = worstPx < 0.05;
+			printf( "  %s late %-4s at %10.2f s: every frame's step within %.4f px of Speed's\n",
+			        ok ? "ok  " : "FAIL", SyncName( sync ), start, worstPx );
+			if( !ok )
+				++failures;
+		}
+	}
+
+	//-----------------------------------------------------------------------
+	// A host that sends MILLISECONDS from Arena's clock, as Resolume does,
+	// with real time passing and no unit declared. Until the unit is settled
+	// the plugin runs on its own clock; the frame it settles on re-locks to
+	// the host (by design: two instances on one clock stay in step), and from
+	// then on every frame must step by exactly Speed's share of 20 ms.
+	//-----------------------------------------------------------------------
+	{
+		ShuntPlugin plugin( false );
+		const double speed = SpeedFromParam( plugin.GetFloatParameter( PT_SPEED ) );
+		const double startMs = 88113550.0;
+
+		int settledAt = -1;
+		double previous = 0.0, worstCycles = 0.0, slide = 0.0;
+		for( int k = 0; k < 40; ++k )
+		{
+			plugin.SetTime( startMs + 20.0 * k );
+			plugin.TickClockForTest();
+			const double phase = plugin.CurrentPhaseForTest();
+			slide              = SlideSpeed( plugin.CurrentQueue( width, height ) );
+
+			if( settledAt < 0 && plugin.ClockScaleForTest() != 0.0 )
+				settledAt = k;
+			else if( settledAt >= 0 )
+				worstCycles = std::max( worstCycles, std::fabs( ( phase - previous ) - 0.020 * speed ) );
+			previous = phase;
+
+			// 5 ms of real time a frame: a ratio of 4000 against the host's 20,
+			// well inside the millisecond band.
+			std::this_thread::sleep_for( std::chrono::milliseconds( 5 ) );
+		}
+
+		const double worstPx = worstCycles * slide * width;
+		const bool ok = plugin.ClockScaleForTest() == 0.001 && settledAt >= 0 && worstPx < 0.01;
+		printf( "  %s late milliseconds from %.0f: unit %s on frame %d, then every step within %.4f px\n",
+		        ok ? "ok  " : "FAIL", startMs, plugin.ClockScaleForTest() == 0.001 ? "ms" : "NOT ms",
+		        settledAt, worstPx );
+		if( !ok )
+			++failures;
+	}
+
+	printf( "late: %d failures\n", failures );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --diag
+//
+// No GL, and in a process of its own: the log opens once per process. Arena
+// 7.29 deinitialises one instance on another thread while it constructs the
+// next, and the SDK's prototype is deleted under a constructor that takes too
+// long (a 16 ms one crashed Arena every time, in a sibling), so a constructor
+// must take microseconds and touch no disk. And the log folder must be made
+// without a shell: up to 0.2.0 it was `mkdir -p '<path>'` through
+// std::system, a fork and exec inside the host that a quote in the path broke.
+//---------------------------------------------------------------------------
+int diagCheck()
+{
+	int failures = 0;
+
+	const char* tmp = std::getenv( "TMPDIR" );
+	std::string base = std::string( tmp != nullptr && *tmp != '\0' ? tmp : "/tmp" );
+	if( base.back() != '/' )
+		base += '/';
+	base += "shtest-diag-XXXXXX";
+	std::vector< char > pattern( base.begin(), base.end() );
+	pattern.push_back( '\0' );
+	if( mkdtemp( pattern.data() ) == nullptr )
+	{
+		printf( "diag: could not make a temporary folder\n" );
+		return 1;
+	}
+	const std::string root   = pattern.data();
+	const std::string quoted = root + "/Allan's Mac";      // a quote and a space, as a $HOME can have
+	const std::string logs   = quoted + "/Logs/shunt";
+	setenv( "SHUNT_LOG_DIR", logs.c_str(), 1 );
+
+	auto exists = []( const std::string& path ) {
+		struct stat info {};
+		return ::stat( path.c_str(), &info ) == 0;
+	};
+
+	//-----------------------------------------------------------------------
+	// The first constructors in the process, which pay for any static set-up.
+	//-----------------------------------------------------------------------
+	using clock = std::chrono::steady_clock;
+	const auto t0 = clock::now();
+	{
+		ShuntPlugin source( false );
+	}
+	const auto t1 = clock::now();
+	{
+		ShuntPlugin effect( true );
+	}
+	const auto t2 = clock::now();
+	const double sourceMs = std::chrono::duration< double, std::milli >( t1 - t0 ).count();
+	const double effectMs = std::chrono::duration< double, std::milli >( t2 - t1 ).count();
+
+	const bool quick   = sourceMs < 5.0 && effectMs < 5.0;
+	const bool noDisk  = !exists( quoted );
+	printf( "  %s diag constructors take %.3f ms (source) and %.3f ms (effect), want under 5\n",
+	        quick ? "ok  " : "FAIL", sourceMs, effectMs );
+	printf( "  %s diag constructors touch no disk (the log folder is not made until InitGL)\n", noDisk ? "ok  " : "FAIL" );
+	failures += quick ? 0 : 1;
+	failures += noDisk ? 0 : 1;
+
+	//-----------------------------------------------------------------------
+	// The log, under a path with a quote in it.
+	//-----------------------------------------------------------------------
+	const auto t3 = clock::now();
+	diag::init();
+	const auto t4 = clock::now();
+	const double initMs = std::chrono::duration< double, std::milli >( t4 - t3 ).count();
+
+	const std::string path = diag::logPath();
+	bool logged            = false;
+	{
+		std::ifstream file( path );
+		std::string line;
+		while( std::getline( file, line ) )
+			logged = logged || line.find( "plugin loaded" ) != std::string::npos;
+	}
+	printf( "  %s diag log folder made under a path with a quote in it, and written (%.3f ms): %s\n",
+	        logged ? "ok  " : "FAIL", initMs, path.c_str() );
+	failures += logged ? 0 : 1;
+
+	unlink( path.c_str() );
+	rmdir( logs.c_str() );
+	rmdir( ( quoted + "/Logs" ).c_str() );
+	rmdir( quoted.c_str() );
+	rmdir( root.c_str() );
+
+	printf( "diag: %d failures\n", failures );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --names
+//
+// No GL. Arena keys every control by NAME -- a saved composition, the REST
+// API, an OSC or MIDI shortcut -- from the 16 characters FFGL hands it,
+// lower-cased with the spaces taken out. Two names that reduce to the same
+// address are one control to Arena, and so is a control on an EFFECT named
+// Opacity: Arena puts its own Opacity, the effect's dry/wet, above every
+// effect, and the plugin's is hidden behind it.
+//---------------------------------------------------------------------------
+int namesCheck()
+{
+	int failures = 0;
+
+	for( bool effect : { false, true } )
+	{
+		ShuntPlugin plugin( effect );
+		const char* which = effect ? "SW Shunt Mask" : "SW Shunt";
+
+		std::map< std::string, std::string > seen;
+		if( effect )
+			seen[ "opacity" ] = "Arena's own Opacity";
+
+		int checked     = 0;
+		const int fails = failures;
+		for( unsigned int i = 0; i < plugin.GetNumParams(); ++i )
+		{
+			const char* declared = plugin.GetParamName( i );
+			const std::string name = declared != nullptr ? declared : "";
+			++checked;
+
+			if( name.empty() || name.size() > 16 )
+			{
+				printf( "  FAIL names %-13s \"%s\" is %zu characters; FFGL hands Arena 16\n", which, name.c_str(), name.size() );
+				++failures;
+			}
+
+			std::string address;
+			for( char c : name.substr( 0, 16 ) )
+				if( c != ' ' )
+					address += static_cast< char >( std::tolower( static_cast< unsigned char >( c ) ) );
+
+			const auto clash = seen.find( address );
+			if( clash != seen.end() )
+			{
+				printf( "  FAIL names %-13s \"%s\" is the same control to Arena as %s\n", which, name.c_str(),
+				        clash->second.c_str() );
+				++failures;
+			}
+			else
+				seen[ address ] = "\"" + name + "\"";
+		}
+
+		if( failures == fails )
+			printf( "  ok   names %-13s %d controls, every one its own address in Arena\n", which, checked );
+	}
+
+	printf( "names: %d failures\n", failures );
+	return failures == 0 ? 0 : 1;
 }
 
 //---------------------------------------------------------------------------
@@ -3047,6 +3939,11 @@ int costCheck()
 		{ "4K",    3840, 2160 },
 	};
 
+	// Opaque is the default and draws straight into the host's buffer. A
+	// see-through background draws into the plugin's own buffer and copies it
+	// out un-premultiplied (Resolume reads a source as straight alpha), so it
+	// is measured on its own line: that extra pass is what it costs.
+	for( const bool seeThrough : { false, true } )
 	for( const Size& s : sizes )
 	{
 		ShuntPlugin plugin( false );
@@ -3058,6 +3955,8 @@ int costCheck()
 		plugin.SetFloatParameter( PT_WAGONS, 1.0f );
 		plugin.SetFloatParameter( PT_SIZE, sizeParam( 0.08f ) );
 		plugin.SetFloatParameter( PT_SHADE, 1.0f );
+		if( seeThrough )
+			plugin.SetFloatParameter( PT_BACK_OPACITY, 0.0f );
 
 		Target target = makeTarget( s.width, s.height );
 
@@ -3079,7 +3978,8 @@ int costCheck()
 		const auto end = std::chrono::steady_clock::now();
 
 		const double ms = std::chrono::duration< double, std::milli >( end - start ).count() / frames;
-		printf( "  %-6s %5d x %-5d  %.3f ms/frame\n", s.name, s.width, s.height, ms );
+		printf( "  %-6s %5d x %-5d  %.3f ms/frame%s\n", s.name, s.width, s.height, ms,
+		        seeThrough ? "  (see-through background)" : "" );
 
 		releaseTarget( target );
 		plugin.DeInitGL();
@@ -3270,7 +4170,7 @@ float valueAt( const Track& track, int frame )
 }
 
 int runPipe( int width, int height, double fps, const std::string& scriptPath,
-             const std::vector< std::string >& settings, bool effect )
+             const std::vector< std::string >& settings, bool effect, int repeat )
 {
 	ShuntPlugin plugin( effect );
 	if( !prepare( plugin, width, height ) )
@@ -3355,17 +4255,12 @@ int runPipe( int width, int height, double fps, const std::string& scriptPath,
 		if( filled < frame.size() )
 			break;
 
-		for( const auto& track : automation )
-			plugin.SetFloatParameter( track.first, valueAt( track.second, index ) );
-
 		const double seconds = static_cast< double >( index ) / fps;
-		plugin.SetTime( seconds );
 		// 120 BPM, four to the bar: the tempo the plugin falls back to when a
 		// host reports none, and the bar position a real transport would hand
 		// over at that tempo. Bar sync is therefore filmable, and honest about
 		// being a synthetic transport rather than a track.
 		const double barPhase = seconds / 2.0 - std::floor( seconds / 2.0 );
-		plugin.SetBeatInfo( 120.0f, static_cast< float >( barPhase ) );
 
 		if( effect )
 		{
@@ -3393,7 +4288,20 @@ int runPipe( int width, int height, double fps, const std::string& scriptPath,
 			glBindTexture( GL_TEXTURE_2D, 0 );
 		}
 
-		render( plugin, target, input );
+		// Resolume draws every instant two or more times -- the preview, the
+		// output, the thumbnails -- restating the same time and the same values
+		// before each. --repeat does the same, and only the last draw is kept:
+		// a picture that depends on how often it was drawn (anything stepped per
+		// call rather than per elapsed second) comes out different, and
+		// tools/verify.sh compares once against three times byte for byte.
+		for( int draw = 0; draw < repeat; ++draw )
+		{
+			for( const auto& track : automation )
+				plugin.SetFloatParameter( track.first, valueAt( track.second, index ) );
+			plugin.SetTime( seconds );
+			plugin.SetBeatInfo( 120.0f, static_cast< float >( barPhase ) );
+			render( plugin, target, input );
+		}
 
 		const std::vector< unsigned char > out = flipRows( readBytes( target ), width, height );
 		size_t written = 0;
@@ -3428,7 +4336,10 @@ void usage()
 		"  --list            parameters, with their types and defaults\n"
 		"  --clock           the host clock unit, measured rather than guessed\n"
 		"  --speed           a Speed change does not teleport the train\n"
+		"  --late            smooth at Resolume's clock (88,113 s) and at ten days\n"
 		"  --presets         every factory preset survives every host behaviour\n"
+		"  --names           every control has its own address in Arena\n"
+		"  --diag            quick constructors, and a log folder made without a shell\n"
 		"  --tile            every shape's run is exactly one cycle long\n"
 		"  --place           where every shape landed, against Queue.cpp\n"
 		"  --gap             standing shapes really are one gap apart, both units\n"
@@ -3441,10 +4352,13 @@ void usage()
 		"  --lanes           each set on its own lane, and never on the last one\n"
 		"  --shadow          drop shadows fall away from the light\n"
 		"  --image           a picture, a folder, a sprite sheet, on the shapes\n"
+		"  --alpha           the source hands over straight alpha, the effect premultiplied\n"
+		"  --glstate         the host's GL state is put back, and cannot change the picture\n"
 		"  --cost            ms/frame at 720p, 1080p and 4K\n"
 		"  --pipe            raw RGBA frames on stdin, raw RGBA frames on stdout\n"
 		"  --script PATH     parameter cues for --pipe: 'frame Parameter Name value'\n"
-		"  --fps F           the frame rate --pipe's clock runs at (default 30)\n\n"
+		"  --fps F           the frame rate --pipe's clock runs at (default 30)\n"
+		"  --repeat N        --pipe draws every frame N times at the same host time\n\n"
 		"  --effect          use the effect variant\n"
 		"  --set \"Name=v\"    set any parameter by name\n"
 		"  --file \"Name=P\"   set a file parameter (the Image) by name\n"
@@ -3468,9 +4382,14 @@ int main( int argc, char** argv )
 	bool wantLanes  = false;
 	bool wantShadow = false;
 	bool wantImage  = false;
+	bool wantAlpha  = false;
+	bool wantGLState = false;
 	bool wantClock  = false;
 	bool wantSpeed  = false;
+	bool wantLate   = false;
 	bool wantPreset = false;
+	bool wantNames  = false;
+	bool wantDiag   = false;
 	bool wantTile   = false;
 	bool wantPlace  = false;
 	bool wantGap    = false;
@@ -3484,9 +4403,10 @@ int main( int argc, char** argv )
 	bool wantPipe   = false;
 	std::string scriptPath;
 	double fps      = 30.0;
+	int repeat      = 1;
 
 	float phase    = 0.0f;
-	float hostTime = -1.0f;   // negative means "pin the phase instead"
+	double hostTime = -1.0;   // negative means "pin the phase instead"; a double, so Arena's clock fits
 	int width      = 1280;
 	int height     = 720;
 
@@ -3508,7 +4428,7 @@ int main( int argc, char** argv )
 		else if( arg == "--phase" && hasNext )
 			phase = std::stof( argv[ ++i ] );
 		else if( arg == "--time" && hasNext )
-			hostTime = std::stof( argv[ ++i ] );
+			hostTime = std::stod( argv[ ++i ] );
 		else if( arg == "--size" && hasNext )
 		{
 			const std::string size = argv[ ++i ];
@@ -3522,7 +4442,10 @@ int main( int argc, char** argv )
 		else if( arg == "--list" )    wantList = true;
 		else if( arg == "--clock" )   wantClock = true;
 		else if( arg == "--speed" )   wantSpeed = true;
+		else if( arg == "--late" )    wantLate = true;
 		else if( arg == "--presets" ) wantPreset = true;
+		else if( arg == "--names" )   wantNames = true;
+		else if( arg == "--diag" )    wantDiag = true;
 		else if( arg == "--tile" )    wantTile = true;
 		else if( arg == "--place" )   wantPlace = true;
 		else if( arg == "--gap" )     wantGap = true;
@@ -3535,6 +4458,8 @@ int main( int argc, char** argv )
 		else if( arg == "--lanes" )   wantLanes = true;
 		else if( arg == "--shadow" )  wantShadow = true;
 		else if( arg == "--image" )   wantImage = true;
+		else if( arg == "--alpha" )   wantAlpha = true;
+		else if( arg == "--glstate" ) wantGLState = true;
 		else if( arg == "--cost" )    wantCost = true;
 		else if( arg == "--effect" )  wantEffect = true;
 		else if( arg == "--pipe" )    wantPipe = true;
@@ -3542,6 +4467,8 @@ int main( int argc, char** argv )
 			scriptPath = argv[ ++i ];
 		else if( arg == "--fps" && hasNext )
 			fps = std::stod( argv[ ++i ] );
+		else if( arg == "--repeat" && hasNext )
+			repeat = std::max( 1, std::stoi( argv[ ++i ] ) );
 		else if( arg == "--help" || arg == "-h" )
 		{
 			usage();
@@ -3556,10 +4483,10 @@ int main( int argc, char** argv )
 	}
 
 	if( outPath.empty() && shapesPath.empty() && sidesPath.empty()
-	    && !wantList && !wantClock && !wantSpeed && !wantPreset && !wantTile
+	    && !wantList && !wantClock && !wantSpeed && !wantLate && !wantPreset && !wantNames && !wantDiag && !wantTile
 	    && !wantPlace && !wantGap && !wantTravel && !wantDwell && !wantOrder
 	    && !wantRound && !wantMask && !wantCost && !wantPipe
-	    && !wantMatte && !wantLanes && !wantShadow && !wantImage )
+	    && !wantMatte && !wantLanes && !wantShadow && !wantImage && !wantAlpha && !wantGLState )
 	{
 		usage();
 		return 2;
@@ -3568,19 +4495,29 @@ int main( int argc, char** argv )
 	// Before any GL: none of these touches the GPU, and a self-test that needed
 	// a context would not run on a CI box without one.
 	int status = 0;
+
+	// First of all: it times the first constructors in the process, and the
+	// log opens once per process.
+	if( wantDiag )
+		status |= diagCheck();
+
 	if( wantClock )
 		status |= clockCheck();
 	if( wantSpeed )
 		status |= speedCheck();
+	if( wantLate )
+		status |= lateCheck();
 	if( wantPreset )
 		status |= presetCheck();
+	if( wantNames )
+		status |= namesCheck();
 	if( wantTile )
 		status |= tileCheck();
 
 	const bool needsGL = !outPath.empty() || !shapesPath.empty() || !sidesPath.empty()
 	                     || wantPipe || wantList || wantPlace || wantGap || wantTravel || wantDwell
 	                     || wantOrder || wantRound || wantMask || wantCost
-	                     || wantMatte || wantLanes || wantShadow || wantImage;
+	                     || wantMatte || wantLanes || wantShadow || wantImage || wantAlpha || wantGLState;
 	if( !needsGL )
 		return status;
 
@@ -3599,7 +4536,7 @@ int main( int argc, char** argv )
 
 	if( wantPipe )
 	{
-		const int piped = runPipe( width, height, fps, scriptPath, settings, wantEffect );
+		const int piped = runPipe( width, height, fps, scriptPath, settings, wantEffect, repeat );
 		CGLDestroyContext( context );
 		return piped;
 	}
@@ -3633,6 +4570,12 @@ int main( int argc, char** argv )
 
 	if( wantImage )
 		status |= imageCheck();
+
+	if( wantAlpha )
+		status |= alphaCheck();
+
+	if( wantGLState )
+		status |= glstateCheck();
 
 	if( wantCost )
 		status |= costCheck();
@@ -3670,14 +4613,14 @@ int main( int argc, char** argv )
 			}
 		}
 
-		if( hostTime >= 0.0f )
+		if( hostTime >= 0.0 )
 		{
 			// Drive the real clock rather than pinning, so that Speed and Sync
 			// do something. Without this they are correctly inert -- a pinned
 			// phase ignores both -- and a dead-control sweep would report two
 			// working parameters as broken.
 			plugin.SetClockScaleForTest( 1.0 );//seconds, said out loud
-			plugin.SetTime( static_cast< double >( hostTime ) );
+			plugin.SetTime( hostTime );
 			plugin.SetBeatInfo( 120.0f, 0.25f );
 		}
 		else

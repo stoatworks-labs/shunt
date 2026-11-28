@@ -7,6 +7,8 @@
 
 #if defined( _WIN32 )
 	#include <windows.h>
+#else
+	#include <sys/stat.h>
 #endif
 
 namespace shunt::diag
@@ -67,8 +69,23 @@ void createDirectories( const std::string& path )
 	}
 	CreateDirectoryA( path.c_str(), nullptr );
 #else
-	std::string command = "mkdir -p '" + path + "'";
-	(void)std::system( command.c_str() );
+	// mkdir(2) a level at a time, not `std::system( "mkdir -p '...'" )` as up to
+	// 0.2.0. The shell was a fork and exec inside the host's process -- several
+	// milliseconds on the render thread, more in a process the size of
+	// Resolume -- and a single quote anywhere in the path (in $HOME, or in
+	// SHUNT_LOG_DIR) ended the quoted string early, so the folder was never
+	// made and nothing was ever logged.
+	std::string partial;
+	for( size_t i = 0; i <= path.size(); ++i )
+	{
+		if( i == path.size() || path[ i ] == '/' )
+		{
+			if( !partial.empty() )
+				(void)::mkdir( partial.c_str(), 0755 );
+		}
+		if( i < path.size() )
+			partial += path[ i ];
+	}
 #endif
 }
 

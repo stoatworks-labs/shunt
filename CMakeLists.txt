@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(Shunt
-    VERSION 0.2.0
+    VERSION 0.2.1
     LANGUAGES CXX
 )
 
@@ -85,6 +85,8 @@ add_library(shunt_core OBJECT
     source/Imagery.cpp
     source/Shunt.h
     source/Shunt.cpp
+    source/ArenaPresets.h
+    source/ArenaPresets.cpp
 )
 
 target_include_directories(shunt_core PUBLIC source)
@@ -94,6 +96,13 @@ target_include_directories(shunt_core PRIVATE external/stb)
 target_link_libraries(shunt_core PUBLIC ffgl::sdk)
 target_compile_definitions(shunt_core PUBLIC SHUNT_VERSION="${PROJECT_VERSION}")
 set_target_properties(shunt_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Arena-native presets (presets/arena/**.xml, built by arena_presets.py),
+# written into Resolume's preset folder on first load under a ledger keyed by
+# SH01. See source/ArenaPresets.h.
+# Anywhere but Resolume it writes nothing.
+include(cmake/ArenaPresets.cmake)
+arena_presets_embed(shunt_core "${CMAKE_CURRENT_SOURCE_DIR}/presets/arena" SH01)
 
 # On Windows the SDK headers we include pull in <GL/glew.h>. The SDK links GLEW
 # privately, so consumers need it too -- for the include path, and for the

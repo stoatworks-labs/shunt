@@ -21,6 +21,15 @@
     function. Reaching for an FBO is the obvious move and walks straight into
     two SDK bugs; see AGENTS.md.
 
+    **The one buffer is the source's, and only for a see-through picture.**
+    Resolume reads a source's output as straight alpha and the passes blend
+    premultiplied, so when the background is not opaque the source draws into
+    a texture of its own and `kResolveFragmentShader` divides the alpha out on
+    the way to the host. It is plain GL, not `FFGLFBO`, so neither SDK bug
+    applies; it is allocated on first need and on a size change, never per
+    frame. With an opaque background every pixel is opaque, the two
+    conventions are the same bytes, and the source draws straight to the host.
+
     ## Why an instanced quad rather than one fullscreen pass
 
     A fullscreen pass would evaluate every distance function at every pixel and
@@ -47,6 +56,12 @@ extern const char* const kBackgroundFragmentShader;
 
 extern const char* const kShapeVertexShader;
 extern const char* const kShapeFragmentShader;
+
+/// The source's last pass when its picture is see-through: the premultiplied
+/// picture the passes above blend, written to the host as straight alpha,
+/// which is how Resolume reads a source. Drawn with the background's
+/// fullscreen vertex shader. See Shaders.cpp.
+extern const char* const kResolveFragmentShader;
 
 /// Spliced in after the `#version` line for the effect build. The source build
 /// compiles the same strings without it.
