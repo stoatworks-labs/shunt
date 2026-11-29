@@ -5,7 +5,7 @@
 > **Resolume Arena 7.27.1**: the v0.2.0 Windows build went through a real Arena on 2026-09-23,
 > before release, on software rendering. As of v0.2.1 both have had their **preset menus checked
 > in Arena 7.29 on macOS**, which sets values and reads them back rather than looking at the
-> picture. v0.2.1 on Windows: WINDOWS_PENDING. Everything else is measured by an offline harness that
+> picture. v0.2.1 on Windows: both plugins load, register and draw in Arena 7.27.1, checked with this release's build on a virtual machine with no graphics card, and all 20 presets are listed and recall exactly. Everything else is measured by an offline harness that
 > drives the real plugin code without a host and checks, in pixels, where the shapes land, how
 > far apart they stand, how long they stand still and which one's on top. Nothing here has been
 > used in a show yet, so check it in your own rig before you trust it in one. The full rundown is
@@ -403,7 +403,7 @@ And in Resolume itself. **v0.2.1** on macOS: both plugins loaded in Arena 7.29, 
 presets (10 per plugin) are listed and recall exactly the values `presets/arena.json` asks
 for, checked through Arena's REST API (`arena_presets.py check`, from
 stoatworks-backend/resolume-presets). That check sets values and reads them back; the presets
-were drawn there as stills, not watched moving. **v0.2.1** on Windows: WINDOWS_PENDING.
+were drawn there as stills, not watched moving. **v0.2.1** on Windows: both plugins load, register and draw in Arena 7.27.1, checked with this release's build on a virtual machine with no graphics card, and all 20 presets are listed and recall exactly.
 
 **v0.2.0**, 2026-09-23: the Windows build from this release's own
 workflow (the DLLs, not a local build) went through the same Arena gate on win-lab before the

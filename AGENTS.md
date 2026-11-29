@@ -459,7 +459,7 @@ each preset gives exactly the values `presets/arena.json` asks for
 sets values and reads them back through the REST API; the presets were drawn as
 stills, never watched moving. The 0.2.1 fixes (straight alpha, the double phase,
 Shape Opacity, the GL state, the log folder) are checked in the harness, not in
-Resolume. On Windows, 0.2.1: WINDOWS_PENDING.
+Resolume. On Windows, 0.2.1: both plugins load, register and draw in Arena 7.27.1, checked with this release's build on a virtual machine with no graphics card, and all 20 presets are listed and recall exactly.
 
 **Host verification of the GUI is still Allan's, not an agent's.** Driving the
 Resolume GUI from a session is unreliable, and the gate speaks only Arena's REST

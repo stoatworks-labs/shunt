@@ -25,7 +25,7 @@ own, three closing up, eight standing.*
 > on macOS: every preset is listed, and applying each one gives exactly the
 > values it should. That check sets values and reads them back, and the presets
 > were drawn there as stills, so it says nothing about how the trains move
-> there. v0.2.1 on Windows: WINDOWS_PENDING.
+> there. v0.2.1 on Windows: both plugins load, register and draw in Arena 7.27.1, checked with this release's build on a virtual machine with no graphics card, and all 20 presets are listed and recall exactly.
 > **Try it on a spare layer first**, and do tell me about anything that
 > misbehaves.
 >
