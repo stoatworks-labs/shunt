@@ -42,15 +42,15 @@ bundled demos.*
 
 ## Download
 
-**[v0.2.0](https://github.com/stoatworks-labs/shunt/releases/tag/v0.2.0)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.2.1](https://github.com/stoatworks-labs/shunt/releases/tag/v0.2.1)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`shunt-0.2.0-macos-universal.dmg`](https://github.com/stoatworks-labs/shunt/releases/download/v0.2.0/shunt-0.2.0-macos-universal.dmg) | 766 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`shunt-macos-universal.zip`](https://github.com/stoatworks-labs/shunt/releases/latest/download/shunt-macos-universal.zip) | 686 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`shunt-0.2.1-macos-universal.dmg`](https://github.com/stoatworks-labs/shunt/releases/download/v0.2.1/shunt-0.2.1-macos-universal.dmg) | 862 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`shunt-macos-universal.zip`](https://github.com/stoatworks-labs/shunt/releases/latest/download/shunt-macos-universal.zip) | 769 KB |
 
 </details>
 
@@ -59,8 +59,8 @@ bundled demos.*
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`shunt-0.2.0-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/shunt/releases/download/v0.2.0/shunt-0.2.0-windows-x86_64-setup.exe) | 296 KB |
-| x64 · .zip archive | [`shunt-windows-x86_64.zip`](https://github.com/stoatworks-labs/shunt/releases/latest/download/shunt-windows-x86_64.zip) | 363 KB |
+| x64 · .exe installer | [`shunt-0.2.1-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/shunt/releases/download/v0.2.1/shunt-0.2.1-windows-x86_64-setup.exe) | 339 KB |
+| x64 · .zip archive | [`shunt-windows-x86_64.zip`](https://github.com/stoatworks-labs/shunt/releases/latest/download/shunt-windows-x86_64.zip) | 413 KB |
 
 </details>
 
