@@ -3,7 +3,9 @@
 > **AI-assisted project.** This codebase was created with [Claude](https://claude.com/claude-code)
 > (Anthropic), directed and reviewed by a human author. Both plugins load and run in
 > **Resolume Arena 7.27.1**: the v0.2.0 Windows build went through a real Arena on 2026-09-23,
-> before release, on software rendering. Everything else is measured by an offline harness that
+> before release, on software rendering. As of v0.2.1 both have had their **preset menus checked
+> in Arena 7.29 on macOS**, which sets values and reads them back rather than looking at the
+> picture. v0.2.1 on Windows: WINDOWS_PENDING. Everything else is measured by an offline harness that
 > drives the real plugin code without a host and checks, in pixels, where the shapes land, how
 > far apart they stand, how long they stand still and which one's on top. Nothing here has been
 > used in a show yet, so check it in your own rig before you trust it in one. The full rundown is
@@ -300,6 +302,27 @@ it stays upright whichever edge the train comes in from.
 Columns, Rows and Sprite are integer controls you can type a number into. A sprite sheet is
 somebody else's grid, and a slider that keeps landing either side of 5 is no way to read one.
 
+## Presets in Resolume's preset menu
+
+**Resolume's own preset menu** (the dropdown at the top of the source's or the effect's panel)
+has ten from v0.2.1, in both SW Shunt and SW Shunt Mask. Seven are Shunt's own Preset rows,
+**Caterpillar**, **Conveyor**, **Stacking Up**, **Ladder Fall**, **Ticker**, **Shingle** and
+**Bullseye**, which also set the Preset control so the two agree; like the Preset control,
+they leave Light, Lanes and the shadow controls as you set them. Three the control doesn't
+have set the sliders with Preset on Custom. **Rain** is thin pale-blue bars falling from the
+top in random lanes; **Shadowed Tiles** is shaded, rounded squares in a spread of colours,
+casting soft shadows on a dark grey background (on the Mask, onto the clip); **Staircase** is
+hue-cycling squares stepping up the frame lane by lane.
+
+There's nothing to install: the first time Arena or Avenue loads each plugin, it writes its own
+into `Documents/Resolume Arena/Presets/Sources/SW Shunt/` or
+`Documents/Resolume Arena/Presets/Video Effects/SW Shunt Mask/` (Avenue's own folder in Avenue)
+before Resolume reads that folder. Loaded anywhere but Resolume, it writes nothing. They leave
+Sync, Phase, Across, Gap Units, Mask Mode, Mix and the Image controls alone, and on the Mask
+Arena's Opacity too. Shunt only replaces a preset it wrote and you haven't changed: edit one
+and yours stays, delete one and it stays gone. Delete a plugin's folder to get all of its back,
+or set `STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
+
 ## Build
 
 ```bash
@@ -319,7 +342,31 @@ restart Resolume.
 
 ## Status
 
-**v0.2.0, and still early days.** Everything in the first table is measured by
+**v0.2.1, and still early days.** v0.2.1 adds the
+[preset menu](#presets-in-resolumes-preset-menu) and fixes four things a host sees:
+
+- **See-through backgrounds keep their colour.** Resolume reads a source's pixels as straight
+  colour, and v0.2.0's SW Shunt handed it premultiplied ones, so with Background Alpha or Mix
+  below 1 a white background at 50% came out mid-grey and every soft edge over transparency
+  had a dark fringe. When anything is see-through, SW Shunt now hands Resolume straight colour
+  through one extra full-frame pass, under half a millisecond at 4K. Opaque pictures draw
+  exactly as before. SW Shunt Mask, an effect, stays premultiplied, as Resolume expects.
+- **Motion stays smooth however long the machine's been up.** The phase was a single-precision
+  number, and Resolume's clock counts from start-up: after a day, shapes jumped about 4 px at
+  1080p (Beat and Bar up to 19 px), and after ten days thousands. It's double precision all
+  the way now.
+- **SW Shunt Mask's Opacity is now Shape Opacity.** It had the same name as Resolume's own
+  Opacity on every effect, so one of the two couldn't be reached from the panel, the REST API
+  or Companion. A composition saved with the old name keeps its value. SW Shunt keeps its
+  Opacity: a source has no Opacity of Resolume's to clash with.
+- **Resolume's drawing state is handed back, and the log appears.** v0.2.0 forced the drawing
+  state to fixed values at the end of each frame and left a different blend function behind,
+  and a host that left face culling on lost every shape. Shunt now saves Resolume's state,
+  draws with depth, scissor and culling off, and puts back exactly what it found. The log
+  folder was made through a shell, which broke on a home folder with an apostrophe in it; it's
+  made directly now.
+
+Everything in the first table is measured by
 `tools/verify.sh` on an Apple M4 Max running macOS 26.4.1: a fresh universal Release build,
 then actual frames rendered and measured:
 
@@ -340,12 +387,25 @@ then actual frames rendered and measured:
 | `shtest --clock` | the host's time unit is settled by measurement against a real clock, on three synthetic hosts — Resolume sends milliseconds, the harness sends seconds |
 | `shtest --speed` | moving Speed ten minutes in does not teleport the train, and it runs at the new rate afterwards |
 | `shtest --presets` | all 7 factory presets survive all 3 host behaviours, including a host that ignores value events |
-| `tools/sweep.py` | all **47** parameters change the picture — Mix and Mask Mode on **both** plugins, every Image control against an image the sweep writes itself. No dead controls |
+| `shtest --alpha` | the source hands Resolume straight colour: a white background at 50% reads 255 255 255 at alpha 128, a soft white edge over nothing has no dark pixel, and opaque frames (Custom and all 7 presets) are the same bytes either way; the effect stays premultiplied in Over, Reveal and Hide. Six of these fail on v0.2.0's code |
+| `shtest --late` | at 88,113 s and 864,000 s of host uptime (a day, ten days) the shapes land within 0.0001 px of the same picture at 1 s, and Beat and Bar step within 0.0002 px of Speed's step each frame |
+| `shtest --names` | each plugin's 50 controls each get their own address in Arena: no control is called Opacity on the Mask |
+| `shtest --glstate` | 7 cases across both plugins, the see-through pass included: the host's state is put back, and a dirty context draws the same picture as a clean one |
+| `shtest --diag` | the constructors take under 0.1 ms and touch no disk; the log folder is made in InitGL under a path with a quote in it, and written |
+| Repeat draws | 48 frames drawn three times at the same host time, as Resolume does, are the frames drawn once, byte for byte: the source in Free, Beat and Bar, and the effect in Reveal |
+| Arena presets | `tools/arena_presets_table.py --check` holds `presets/arena.json` to `source/Presets.h`, and the preset kit's `build . --check` holds the compiled-in XML to `presets/arena.json` |
+| `tools/sweep.py` | all **48** parameters change the picture — Mix and Mask Mode on **both** plugins, every Image control against an image the sweep writes itself. No dead controls |
 | `oxbow` | both bundles load in a real FFGL host, register with the right name, id and type, and render 120 frames with `gl error 0x0` |
 | Universal binary | `lipo` reports `x86_64 arm64` on both, `plugMain` exported, ad-hoc signs |
-| Render cost | **0.2–0.4 ms/frame at 720p and 1080p, 0.3–0.5 at 4K** — the same as 0.1.0 within run-to-run noise |
+| Render cost | **0.2–0.4 ms/frame at 720p and 1080p, 0.3–0.5 at 4K** — the same as 0.1.0 within run-to-run noise. From v0.2.1 a see-through SW Shunt adds one full-frame pass (`shtest --cost` prints it on its own line): 0.84 ms at 1080p and 1.06 ms at 4K against 0.46 and 0.59 opaque, on a busy machine |
 
-And in Resolume itself. **v0.2.0**, 2026-09-23: the Windows build from this release's own
+And in Resolume itself. **v0.2.1** on macOS: both plugins loaded in Arena 7.29, and all 20
+presets (10 per plugin) are listed and recall exactly the values `presets/arena.json` asks
+for, checked through Arena's REST API (`arena_presets.py check`, from
+stoatworks-backend/resolume-presets). That check sets values and reads them back; the presets
+were drawn there as stills, not watched moving. **v0.2.1** on Windows: WINDOWS_PENDING.
+
+**v0.2.0**, 2026-09-23: the Windows build from this release's own
 workflow (the DLLs, not a local build) went through the same Arena gate on win-lab before the
 tag was cut. 17 passed, 0 failed, 0 skipped. Both DLLs load and register; all 50 controls on
 each plugin match the declarations, including the twelve new ones (Columns, Rows and Sprite
@@ -363,7 +423,7 @@ checks, all passed:
 | Check | Result |
 | --- | --- |
 | Load and register | both DLLs load; `SW Shunt` registers as a **source**, `SH01`, and `SW Shunt Mask` as an **effect**, `SH02` |
-| Control surface | all **38** controls on each plugin match what the plugin declares — name, order, type, 0..1 range and default. Resolume hoists the mask's `Opacity` to the top of its list — Orrery Mask shows the same |
+| Control surface | all **38** controls on each plugin match what the plugin declares — name, order, type, 0..1 range and default. Resolume hoists the mask's `Opacity` to the top of its list — Orrery Mask shows the same (it was a clash with Resolume's own Opacity, renamed Shape Opacity in v0.2.1) |
 | Name truncation | four names sit at exactly the 16-character FFGL limit — `Background_Green`, `Background Alpha`, `Source on GitHub`, `Support the work` — and all four arrive complete |
 | Render | both plugins produce a frame with content |
 | Controls | none dead. **13** of the source's controls and **10** of the mask's were shown to move the picture in Arena; the rest were *inconclusive*, not dead — the train never stops moving at the default Speed, and a subtle control's effect cannot be separated from that motion at the gate's 320×240. `tools/sweep.py` shows all 33 live offline |
@@ -378,9 +438,11 @@ What that **doesn't** cover, which is the more important half:
 
 - **The Arena run was on software rendering.** win-lab hasn't got a GPU (Arena runs on Mesa
   llvmpipe there), so it says nothing about an NVIDIA or AMD driver, or about speed.
-- **It hasn't been used in a show, or in Arena on macOS.** Nobody has looked at how the seven
-  parameter groups read in the inspector yet, and finding out whether `Bar` sync locks to a
-  real transport still needs a real transport.
+- **It hasn't been used in a show, and on macOS Arena has only checked the preset menus.**
+  Nobody has looked at how the seven parameter groups read in the inspector yet, and finding
+  out whether `Bar` sync locks to a real transport still needs a real transport. The
+  see-through, uptime, Opacity and drawing-state fixes are checked in the harness, not in
+  Resolume.
 - **No OpenFX build.** The effect would port (the queue is plain C++ and the per-pixel work is
   eight distance functions), but I haven't done it, so there's nothing here for Resolve, Nuke
   or Vegas.
@@ -392,6 +454,9 @@ From the outside, a shader that won't compile looks just like a plugin that does
 so does an Image that wouldn't load. If that happens, the log tells you which file and why:
 
     ~/Library/Logs/shunt/shunt.YYYY-MM-DD.log
+
+Before v0.2.1 that folder was made through a shell command, which failed on a home folder with
+an apostrophe in its name, so nothing was ever logged there. It's made directly now.
 
 <!-- attributions:start -->
 This project is built on other people's work — see [ATTRIBUTIONS.md](ATTRIBUTIONS.md).

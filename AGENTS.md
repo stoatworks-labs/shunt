@@ -175,7 +175,7 @@ the clamp.
 the "how many shapes" parameter `PT_COUNT` compiles into a redefinition error
 forty lines away and a `static_assert` about the About block. It cost a build.
 
-**There is no FBO anywhere, on purpose.** Every mode — including the effect's
+**There is no FFGLFBO anywhere, on purpose.** Every mode — including the effect's
 Reveal and Hide, which look like they need a mask buffer — is reachable with a
 background pass and a blend function. Reveal samples the clip *inside the shape
 fragment*; Hide draws the clip and punches the shapes out with
@@ -184,11 +184,56 @@ obvious move and walks straight into two SDK bugs: `FFGLFBO::Release` leaks its
 colour texture, and `FFGLFBO::Initialise` allocates under a
 `ScopedTextureBinding` whose destructor **clears the binding to 0 rather than
 restoring it**, so allocating a buffer silently unbinds the input texture for
-exactly the frames on which it was allocated. Shunt never allocates one.
+exactly the frames on which it was allocated. Shunt never allocates one. From
+0.2.1 the source has one framebuffer of its own, in plain GL, and only when the
+output is see-through: see *Resolume reads a source as straight alpha*, below.
 
 **Every `ffglex::Scoped*` binding clears to 0 on scope exit — it does not
 restore.** Which is why the render path uses plain `glUseProgram` and
-`glBindTexture` and puts the state back by hand at the end.
+`glBindTexture`. Up to 0.2.0 it then forced the state to fixed values at the
+end of Render; from 0.2.1 `HostGLState` in `Shunt.cpp` saves the host's state
+on the way in and puts back exactly that on the way out, and Shunt draws with
+depth, scissor and culling off. A host that left face culling on lost every
+shape before (`--glstate`, seven cases across both plugins, the see-through
+pass included).
+
+**Resolume reads a source as straight alpha.** It hands an *effect*
+premultiplied pixels and expects them back that way, but a *source*'s output is
+read as straight colour. Up to 0.2.0 SW Shunt handed over premultiplied colour,
+so with Background Alpha or Mix below 1 a white background at 50% came out
+mid-grey and every soft edge over transparency had a dark fringe (`--alpha`:
+six failures on 0.2.0's code). From 0.2.1, when anything is see-through, the
+source draws the train into a texture of its own and `kResolveFragmentShader`
+divides the alpha out onto the host's framebuffer. An opaque picture takes the
+direct path and is the same bytes as before; the extra pass costs under half a
+millisecond at 4K. The effect never resolves.
+
+**The phase stays double until it's wrapped.** Resolume's clock counts from
+when the machine started. Up to 0.2.0 the phase was a float: after a day of
+uptime shapes stepped about 4 px at 1080p, Beat and Bar up to 19 px, and after
+ten days thousands. `--late` renders at 88,113 s and 864,000 s and holds the
+shapes to the 1 s picture within 0.0001 px and Beat/Bar steps to 0.0002 px.
+
+**Never name a Mask control `Opacity`.** Resolume puts its own Opacity on every
+effect, and two controls of one name means one of them can't be reached from the
+panel, the REST API or Companion. That was the "hoists Opacity to the top"
+behaviour the 0.1.0 gate saw. From 0.2.1 the Mask's is **Shape Opacity** (same
+id, so an old composition keeps its value); the source keeps `Opacity`, since a
+source has no Opacity of Resolume's. `--names` checks every control has its own
+address; the sweep's `EFFECT_NAMED` and `arena_presets_table.py`'s `RENAME`
+carry the rename. Orrery Mask has the same clash.
+
+**Nothing in the constructors.** The log folder was made through a shell
+(`mkdir -p '…'`), which broke on a home folder with an apostrophe in its name,
+so nothing was ever logged there. From 0.2.1 InitGL makes it with mkdir(2);
+`--diag` times both constructors (well under 5 ms, no disk) and writes a log
+under a path with a quote in it.
+
+**Resolume draws each instant two or more times** (preview, output,
+thumbnails) at the same host time. A shape's place is a pure function of the
+clock, so a frame drawn three times is the frame drawn once; verify's "Repeat
+draws" step (`--pipe … --repeat 3` against `--repeat 1`) is there to say so if
+anything stepped per call ever creeps in.
 
 **The quad is the only thing being rasterised, so `ShapeBound` is load-bearing.**
 A shape that reaches past its own quad is not clipped in a way that looks like
@@ -267,8 +312,9 @@ pixel-identical to the 0.1.0 picture.
 `ApplyBlend( blend, fade )` sets `glBlendColor` alpha and uses
 `GL_CONSTANT_ALPHA` as the source factor for Over and Add; `SourceFadesInBlend`
 says when, and under Max (which ignores factors) Mix goes back into the alpha.
-The effect always passes 1, which is the blend it always had. Reset
-`glBlendColor` at the end of Render — it is host state.
+The effect always passes 1, which is the blend it always had. `glBlendColor`
+is host state: `HostGLState` puts the host's back at the end of Render (from
+0.2.1; before, it was reset to a fixed value, which isn't the same thing).
 
 **A matte forces Blend to Over and switches shading and shadows off.** That is
 `CurrentBlend()`, not a special case in the shader: white on black under Over is
@@ -362,7 +408,17 @@ because its release number does not change until it is off-stage again.
   tests agrees with its own mistakes. Colourise is swept against a **red** shape
   colour, because against white it is arithmetically identical to Reveal and
   would pass whether or not the multiply happened.
-- **`sweep.py`** is the only thing that catches a dead control.
+- **`--alpha`**, **`--late`**, **`--names`**, **`--glstate`** and **`--diag`**
+  are 0.2.1's, one per fix, and each fails on 0.2.0's code. They're about what a
+  host sees rather than the geometry: what Resolume reads out of a see-through
+  source, where a shape lands after a day of uptime, whether every control can
+  be reached by name, what state the host gets back, and whether the log is
+  ever written.
+- **The "Repeat draws" step** films 48 frames through `--pipe` once and with
+  `--repeat 3`, and compares the bytes.
+- **The "Arena presets" step** holds Resolume's preset menu to `Presets.h`; see
+  *Resolume's own preset menu*.
+- **`sweep.py`** is the only thing that catches a dead control (48 parameters).
 - **`oxbow`** is the only thing in this repo that runs the BUNDLE rather than
   the class.
 - **The Arena gate** (`../plugin-bench/arena/gate.sh shunt`, expectation in
@@ -375,10 +431,13 @@ because its release number does not change until it is off-stage again.
 
 Two things about the first run that will look like problems and are not:
 
-- **On `SW Shunt Mask`, `Opacity` is the FIRST control.** Resolume hoists an
-  effect's own parameter named `Opacity` to the top of its list. Orrery Mask
-  shows exactly the same, and has shipped that way since 1.0. The expectation
-  records it, so the gate would fail if it ever stopped.
+- **On `SW Shunt Mask`, `Opacity` was the FIRST control** (0.1.0 and 0.2.0).
+  Resolume hoists an effect's own parameter named `Opacity` to the top of its
+  list, because it collides with Resolume's own Opacity, and one of the two
+  can't then be reached by name. Orrery Mask shows exactly the same, and has
+  shipped that way since 1.0. From 0.2.1 the Mask's control is **Shape
+  Opacity**, so the expectation in `plugin-bench/arena/expect/shunt.json`
+  (outside this repo) has to change with it before the gate runs on 0.2.1.
 - **Most controls come back *inconclusive*, not live: 20 of 33 on the source,
   23 on the mask.** None dead. The gate proves a control by changing it and
   comparing captures against a *noise floor* — how much the frame moves when
@@ -392,6 +451,15 @@ Two things about the first run that will look like problems and are not:
   pass drops the precondition altogether. That is a property of the probe, not
   of this plugin, and it is written up there rather than worked round here.
   `tools/sweep.py` is what shows all 33 live.
+
+**On a Mac, Resolume has only checked the preset menus** (0.2.1). In Arena 7.29
+on macOS all ten presets of each plugin are listed, and adding each plugin with
+each preset gives exactly the values `presets/arena.json` asks for
+(`arena_presets.py check`, from stoatworks-backend/resolume-presets). That check
+sets values and reads them back through the REST API; the presets were drawn as
+stills, never watched moving. The 0.2.1 fixes (straight alpha, the double phase,
+Shape Opacity, the GL state, the log folder) are checked in the harness, not in
+Resolume. On Windows, 0.2.1: WINDOWS_PENDING.
 
 **Host verification of the GUI is still Allan's, not an agent's.** Driving the
 Resolume GUI from a session is unreliable, and the gate speaks only Arena's REST
@@ -486,6 +554,37 @@ Sync and Phase (the operator's driver, often keyed), Across (framing), **Gap
 Units** (an operator who has switched to pixels to match a pixel map does not
 want a preset switching them back, and the same number means wildly different
 things in the two units), Mask Mode and Mix.
+
+### Resolume's own preset menu
+
+From 0.2.1 both plugins write ten presets into Resolume's preset folder on first
+load (`Sources/SW Shunt/`, `Video Effects/SW Shunt Mask/`), inside Arena or Avenue
+only. Seven are the rows of `Presets.h`; each sets every control the row covers
+**and** the Preset choice to the row's name, so the dropdown and the sliders
+agree, and each has a per-preset `leave` list (Light, Lanes, Lane Step, Shadow,
+Shadow Distance, Shadow Blur) for what the Preset control leaves alone. Three
+more, Rain, Shadowed Tiles and Staircase, live in `presets/arena-extra.json`
+under "both" and set Preset to Custom. The `keep` list, never written, is the
+operator's: Sync, Phase, Across, Gap Units, Mask Mode, Mix and the seven Image
+controls, plus Arena's Opacity on the Mask.
+
+The workflow, whenever `Presets.h` or `arena-extra.json` changes:
+
+1. `python3 tools/arena_presets_table.py` regenerates `presets/arena.json`.
+   Choices are written by option NAME, looked up in `presets/arena-schema.json`
+   (harvested from a running Arena by the kit), and `RENAME` maps the source's
+   `Opacity` to the Mask's `Shape Opacity`.
+2. `python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build .`
+   writes `presets/arena/**.xml`, which CMake compiles into both plugins.
+3. `tools/verify.sh`'s "Arena presets" step runs `arena_presets_table.py --check`
+   and the kit's `build . --check`, and fails if either is stale.
+4. Against a running Arena (restarted, since it reads the folder once):
+   `arena_presets.py check .`, `--port 18080` for win-lab.
+
+The plugin only replaces a preset it wrote and the user hasn't edited (a ledger
+of hashes under `~/Library/Application Support/Stoatworks/arena-presets/`), and
+`STOATWORKS_ARENA_PRESETS=off` stops it writing. **A shipped preset's name is
+permanent**: one dropped or renamed in a later release stays on users' disks.
 
 ## Notes
 

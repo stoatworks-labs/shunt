@@ -10,7 +10,7 @@ driving a pixel map.
 *Twelve discs from the left, overlapping by a third of their own thickness: one arriving on its
 own, three closing up, eight standing.*
 
-> **Before you rely on this:** released at **v0.2.0**, and still early days. Every
+> **Before you rely on this:** released at **v0.2.1**, and still early days. Every
 > geometric claim below is measured on rendered frames rather than asserted:
 > where each shape landed, to 1.5 px; how far apart the standing ones are, to a
 > pixel; how long one stands, in frames; and which of two overlapping shapes is on
@@ -21,6 +21,11 @@ own, three closing up, eight standing.*
 > on each plugin as declared, a picture loaded into Image from a Windows path,
 > and a clean render. Those runs were on software rendering, so they say nothing
 > about a GPU, and the controls 0.2.0 added haven't been used in a show yet.
+> As of v0.2.1 both plugins have had their preset menus checked in Arena 7.29
+> on macOS: every preset is listed, and applying each one gives exactly the
+> values it should. That check sets values and reads them back, and the presets
+> were drawn there as stills, so it says nothing about how the trains move
+> there. v0.2.1 on Windows: WINDOWS_PENDING.
 > **Try it on a spare layer first**, and do tell me about anything that
 > misbehaves.
 >
@@ -63,6 +68,33 @@ There are seven looks, all built out of the same controls:
 
 Editing any slider a preset covers drops the dropdown back to **Custom**. You
 haven't lost the preset, though: the sliders are still where it put them.
+
+### Presets in Resolume's preset menu
+
+From v0.2.1 Resolume's own preset menu, the dropdown at the top of the source's
+or the effect's panel, has ten in both SW Shunt and SW Shunt Mask: the seven
+above, which also set the Preset control so the two agree, plus three the
+control doesn't have, which set the sliders with Preset on Custom.
+
+- **Rain**: thin pale-blue bars falling from the top in random lanes.
+- **Shadowed Tiles**: shaded, rounded squares in a spread of colours, casting
+  soft shadows on a dark grey background (on the Mask, onto the clip).
+- **Staircase**: hue-cycling squares stepping up the frame lane by lane.
+
+Like the Preset control, the seven leave **Light**, **Lanes** and the shadow
+controls as you set them.
+
+There's nothing to install. The first time Arena or Avenue loads each plugin, it
+writes its own into `Documents/Resolume Arena/Presets/Sources/SW Shunt/` or
+`Documents/Resolume Arena/Presets/Video Effects/SW Shunt Mask/` (Avenue's own
+folder in Avenue) before Resolume reads that folder, so they're there on the
+first launch. Loaded anywhere but Resolume, it writes nothing. All ten leave
+**Sync**, **Phase**, **Across**, **Gap Units**, **Mask Mode**, **Mix** and the
+**Image** controls alone, and on the Mask Arena's own Opacity too, so a preset
+never unlocks you from the track or drops your picture. Shunt only replaces a
+preset it wrote and you haven't changed: edit one and yours stays, delete one and
+it stays gone. Delete a plugin's whole folder to get all of its back. Set
+`STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
 
 ---
 
@@ -149,6 +181,11 @@ Moving **Speed** doesn't jump the train. The phase it's already reached is carri
 forward and counted on from there, so you can change pace mid-show without
 everything teleporting. Beat and Bar *do* re-lock, on purpose, because that's
 what they're for.
+
+The motion stays smooth however long the machine has been up. Resolume's clock
+counts from start-up, and before v0.2.1 the phase was kept at single precision,
+so after a day of uptime shapes jumped about 4 pixels at 1080p (Beat and Bar up
+to 19), and after ten days thousands. It's double precision all the way now.
 
 ---
 
@@ -331,6 +368,12 @@ transparency, so a soft edge is a soft edge in the key too.
 
 **Mix** on SW Shunt fades its whole output, background and all, to transparent.
 
+From v0.2.1 a see-through SW Shunt keeps its colour. With Background Alpha or
+Mix below 1, v0.2.0 came out too dark in Resolume (a white background at 50% was
+mid-grey) and soft edges over transparency had a dark fringe. Now a white
+background at 50% is white at 50%. Opaque pictures draw exactly as before, and
+the see-through case costs one extra pass, under half a millisecond at 4K.
+
 (Before 0.2.0 these two controls sat in SW Shunt's Output group and did
 nothing. They were reported as broken on the first night, fairly.)
 
@@ -359,8 +402,12 @@ actual message is in the log:
 
     ~/Library/Logs/shunt/shunt.YYYY-MM-DD.log
 
+(Before v0.2.1 nothing was ever logged on a Mac whose home folder had an
+apostrophe in its name. It is now.)
+
 Otherwise, the usual suspects: **Speed** dragged right to the bottom is a dead
-zone that means *stopped*, on purpose; **Opacity** or **Mix** at zero; and on
+zone that means *stopped*, on purpose; **Opacity** (on SW Shunt Mask, **Shape
+Opacity**) or **Mix** at zero; and on
 **SW Shunt Mask**, **Mask Mode** set to Hide with Travel somewhere the shapes
 are off-frame.
 

@@ -44,8 +44,20 @@ draw order or the blend state.
 - Image, Folder and Sprite Sheet on the shapes, and every Pick: `--image`
 - The host clock unit, and a Speed change: `--clock`, `--speed`
 - Factory presets against three host behaviours: `--presets`
-- ms/frame at 720p, 1080p and 4K: `--cost`
-- No dead controls: `python3 tools/sweep.py`
+- Straight colour out of a see-through source, premultiplied out of the effect,
+  opaque frames byte-identical either way: `--alpha`
+- A day and ten days of host uptime, shapes and Beat/Bar steps to 0.0002 px: `--late`
+- Every control its own address in Arena (no `Opacity` on the Mask): `--names`
+- The host's GL state put back, a dirty context draws a clean one's picture: `--glstate`
+- Constructors under 5 ms and off the disk; the log folder made in InitGL under a
+  path with a quote in it: `--diag`
+- ms/frame at 720p, 1080p and 4K: `--cost` (adds a see-through line from 0.2.1)
+- Repeat draws: `--pipe … --repeat N` draws every frame N times at the same host
+  time, as Resolume does; verify's "Repeat draws" step holds `--repeat 3` to
+  `--repeat 1` byte for byte (source in Free, Beat and Bar; effect in Reveal)
+- No dead controls: `python3 tools/sweep.py` (48 parameters)
+- Resolume's preset menu: `python3 tools/arena_presets_table.py --check` and the
+  kit's `build . --check` (verify's "Arena presets" step; see *Arena presets*)
 - **Before a release**, the shipped Windows artefact in a real Arena:
   `../plugin-bench/arena/gate.sh shunt` — loads the actual `.dll` on the win-lab
   VM and checks registration, the control surface the host sees, FFGL's 16-char
@@ -91,8 +103,22 @@ draw order or the blend state.
 - All host parameters are 0..1 and mapped in `Controls.cpp`. `SetParamInfo`
   clamps a standard default into 0..1 before `SetParamRange` can widen it.
   **Option parameters are the exception** — they hold the element value.
-- **No FBO anywhere**, including for the effect's Reveal and Hide. Sidesteps two
-  SDK bugs; see `AGENTS.md`.
+- **No FFGLFBO anywhere**, including for the effect's Reveal and Hide. Sidesteps
+  two SDK bugs; see `AGENTS.md`. The one framebuffer is the source's own, plain
+  GL, used only when the output is see-through: the train is drawn into it and
+  `kResolveFragmentShader` un-premultiplies it onto the host's, because
+  **Resolume reads a source as straight alpha**. An effect stays premultiplied.
+- **The phase stays double until it's wrapped.** Resolume's clock counts from
+  start-up; a float phase judders after a day. `--late` is the check.
+- **Never name a Mask control `Opacity`**: it clashes with Resolume's own on every
+  effect. The Mask's is `Shape Opacity` (0.2.1); the source keeps `Opacity`.
+  `EFFECT_NAMED` in the sweep and `--names` hold it.
+- **GL state is saved and put back** (`HostGLState`), never reset to fixed values
+  at the end of Render. Draws with depth, scissor and culling off.
+- **Nothing in the constructors**: the log folder is made in InitGL with mkdir(2),
+  not through a shell.
+- **Anything per draw must key on host time**: Resolume draws each instant two or
+  more times. A shape's place is a pure function of the clock, so it does.
 - **The source's Mask Mode and Mix are live** (0.2.0): Matte / Inverse Matte,
   and a fade of the whole output through `glBlendColor`. Up to 0.1.0 both were
   declared and ignored — reported from the field within hours.
@@ -111,6 +137,24 @@ draw order or the blend state.
 - `flat`, `active`, `filter`, `input`, `output`, `sample`, `common` are GLSL
   reserved words. Shader errors surface only at runtime, in the diagnostics log.
 - Public repo. "Commit" = commit **and** push.
+
+## Arena presets
+- Resolume's own preset menu has ten presets on each plugin: the seven rows of
+  `source/Presets.h`, which also set Preset, plus Rain, Shadowed Tiles and
+  Staircase from `presets/arena-extra.json` (Preset Custom).
+- `python3 tools/arena_presets_table.py` regenerates `presets/arena.json` from
+  `source/Presets.h` plus `presets/arena-extra.json`. Don't edit `arena.json` by
+  hand: `--check` fails. Each row's `leave` (Light, Lanes, Lane Step and the shadow
+  controls) is what the Preset control leaves alone; `keep` (Sync, Phase, Across,
+  Gap Units, Mask Mode, Mix, the Image controls; the Mask adds Arena's Opacity) is
+  never written.
+- Then `python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build .`
+  writes `presets/arena/**.xml`, compiled in and written on first load in Arena or
+  Avenue. Commit the XML with the JSON; verify's "Arena presets" step fails if
+  either is stale, and prints "skipped … UNCHECKED" if the kit isn't there.
+- Against a running Arena: `arena_presets.py check .` (`--port 18080` for win-lab).
+  Arena reads its presets folder once, at startup.
+- A shipped preset's name is permanent: dropped or renamed later, it stays on disk.
 
 ## Diagnostics
 
